@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Book a desk at Morrow. Choose a quiet morning or an afternoon of focused work, with coffee and flexible cancellation included.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%278%27 fill=%27%23192b23%27/%3E%3Cpath d=%27M8 29V12h5l7 10 7-10h5v17h-5V20l-7 9-7-9v9z%27 fill=%27white%27/%3E%3C/svg%3E">
+  <title>Book your day · Morrow workspace</title>
+  <link rel="stylesheet" href="dist/site.css">
+  <script src="../app.js" defer></script>
+</head>
+<body class="page">
+  <div class="shell">
+    <header class="row justify-between min-h-24 border-b border-line">
+      <span class="text-2xl font-[750] tracking-[-1px]" aria-label="Morrow workspace">morrow<span aria-hidden="true">↗</span></span>
+      <div class="row"><span class="text-[13px] text-muted">Member space</span><button type="button" id="theme" class="quiet" aria-pressed="false">Dark mode</button></div>
+    </header>
+    <main>
+      <section class="pt-12 pb-8" aria-labelledby="page-title">
+        <p class="eyebrow">A little room to do your best work</p>
+        <h1 id="page-title" class="heading mt-4 mb-5 max-w-[680px]">Your desk.<br>Your kind of day.</h1>
+        <p class="text-lg text-muted max-w-[560px]">A light-filled corner, good coffee, and a few uninterrupted hours. Make yourself at home.</p>
+      </section>
+      <div id="layout" class="grid gap-7 wide:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div class="flex flex-col gap-6 min-w-0">
+          <section id="room" class="card bg-surface shadow-[0_12px_48px_var(--shadow)]" aria-labelledby="room-title">
+            <div class="row justify-between flex-wrap"><h2 id="room-title" class="text-2xl font-semibold leading-[1.2]">The garden room</h2><span id="availability" class="available">● &nbsp; 4 desks available</span></div>
+            <div class="grid grid-cols-3 gap-7 py-9 px-2 border-y border-edge my-6" role="img" aria-label="Six individual desks arranged in a bright shared room">
+              <div class="flex items-center flex-col gap-2"><span class="seat"></span><span class="w-full max-w-[100px] h-12 rounded-lg bg-panel border border-edge"></span><span class="seat"></span></div>
+              <div class="flex items-center flex-col gap-2"><span class="seat"></span><span class="w-full max-w-[100px] h-12 rounded-lg bg-panel border border-edge"></span><span class="seat"></span></div>
+              <div class="flex items-center flex-col gap-2"><span class="seat"></span><span class="w-full max-w-[100px] h-12 rounded-lg bg-panel border border-edge"></span><span class="seat"></span></div>
+            </div>
+            <div class="row justify-between text-[13px] text-muted flex-wrap"><span>Ground floor · Natural light</span><span>Quiet space · Fast Wi-Fi</span></div>
+          </section>
+          <aside id="note" class="card pl-8" aria-labelledby="note-title">
+            <h2 id="note-title" class="text-sm font-semibold mb-3">Space to change your mind</h2>
+            <p class="mt-2 text-sm text-muted">Plans move. Cancel up to 24 hours before your visit and your day credit comes straight back.</p>
+          </aside>
+        </div>
+        <section class="card self-start" aria-labelledby="booking-title">
+          <div class="row justify-between flex-wrap"><h2 id="booking-title" class="text-2xl font-semibold leading-[1.2]">Make it your day</h2><span class="eyebrow">Day pass</span></div>
+          <form id="booking" class="flex flex-col gap-6 mt-7">
+            <div><p class="text-sm font-semibold mb-3">Your visit</p><div id="visit-date" class="row justify-between p-4 pl-6 border border-line rounded-[10px]"><time datetime="2026-11-19">Thursday, 19 November</time><span class="text-[13px] text-muted">2026</span></div></div>
+            <fieldset><legend class="text-sm font-semibold mb-3">Choose an arrival time</legend>
+              <div class="grid grid-cols-3 gap-2">
+                <button class="slot py-3 px-1" type="button" data-slot="09:00" aria-pressed="true">09:00</button>
+                <button class="slot py-3 px-1" type="button" data-slot="13:00" aria-pressed="false">13:00</button>
+                <button class="slot py-3 px-1" type="button" data-slot="17:00" aria-pressed="false" disabled aria-label="17:00, fully booked">17:00</button>
+              </div>
+              <p class="mt-2 text-sm text-muted">Stay until 18:00. Coffee and tea are on us.</p>
+            </fieldset>
+            <dl class="flex flex-col gap-3 py-5 border-y border-line text-sm"><div class="row justify-between flex-wrap"><dt>One desk · One day</dt><dd>£24.00</dd></div><div class="row justify-between flex-wrap"><dt>Total, including VAT</dt><dd class="text-[22px] font-[650]">£24.00</dd></div></dl>
+            <button id="confirm" class="primary w-full" type="submit">Confirm reservation <span aria-hidden="true">&nbsp;↗</span></button>
+            <p class="text-[13px] text-muted">No payment is taken in this interactive preview.</p>
+          </form>
+        </section>
+      </div>
+      <section id="receipt" class="card bg-selected text-accent-text mt-6" role="status" hidden><h2 class="text-2xl font-semibold leading-[1.2]">Your space is ready.</h2><p id="receipt-text"></p></section>
+    </main>
+    <footer class="row justify-between flex-wrap py-10 text-xs text-muted"><p>Morrow workspace · London</p><a class="focusable text-accent-text underline-offset-4" href="#note-title">Flexible cancellation</a><span>Built with Tailwind CSS</span></footer>
+  </div>
+</body>
+</html>

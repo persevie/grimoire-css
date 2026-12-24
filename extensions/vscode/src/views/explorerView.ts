@@ -206,8 +206,8 @@ export class ExplorerViewProvider implements vscode.WebviewViewProvider {
             .map((name) => {
               total++;
               return '<div class="row" data-kind="scroll" data-name="' + esc(name) + '">' +
-                '<div class="name">' + esc(name) + '</div>' +
-                '<div class="meta">scroll</div>' +
+                '<div class="row-name">' + esc(name) + '</div>' +
+                '<div class="row-meta">scroll</div>' +
               '</div>';
             });
           scrollsRoot.innerHTML = renderRows(sRows);
@@ -219,8 +219,8 @@ export class ExplorerViewProvider implements vscode.WebviewViewProvider {
             .map((v) => {
               total++;
               return '<div class="row" data-kind="var" data-name="' + esc(v.name) + '">' +
-                '<div class="name">$' + esc(v.name) + '</div>' +
-                '<div class="meta">' + esc(v.value || '') + '</div>' +
+                '<div class="row-name">$' + esc(v.name) + '</div>' +
+                '<div class="row-meta">' + esc(v.value || '') + '</div>' +
               '</div>';
             });
           varsRoot.innerHTML = renderRows(vRows);
@@ -232,8 +232,8 @@ export class ExplorerViewProvider implements vscode.WebviewViewProvider {
             .map((f) => {
               total++;
               return '<div class="row" data-kind="function" data-name="' + esc(f.name) + '">' +
-                '<div class="name">' + esc(f.name) + '</div>' +
-                '<div class="meta">' + esc(f.group) + (f.usage ? ' · ' + esc(f.usage) : '') + '</div>' +
+                '<div class="row-name">' + esc(f.name) + '</div>' +
+                '<div class="row-meta">' + esc(f.group) + (f.usage ? ' · ' + esc(f.usage) : '') + '</div>' +
               '</div>';
             });
           fnsRoot.innerHTML = renderRows(fRows);
@@ -245,8 +245,8 @@ export class ExplorerViewProvider implements vscode.WebviewViewProvider {
             .map((a) => {
               total++;
               return '<div class="row" data-kind="animation" data-name="' + esc(a.name) + '">' +
-                '<div class="name">' + esc(a.name) + '</div>' +
-                '<div class="meta">' + esc(a.kind || '') + '</div>' +
+                '<div class="row-name">' + esc(a.name) + '</div>' +
+                '<div class="row-meta">' + esc(a.kind || '') + '</div>' +
               '</div>';
             });
           animRoot.innerHTML = renderRows(aRows);

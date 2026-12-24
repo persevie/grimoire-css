@@ -1,49 +1,116 @@
-//! File system operations for the Grimoire CSS system.
-//!
-//! This module provides a unified interface for filesystem operations such as:
-//! - Managing configuration directories and files
-//! - Creating and maintaining the Grimoire CSS directory structure
-//! - Handling path resolution for configuration and other resources
-//!
-//! The directory structure follows the convention:
-//! ```text
-//! ./grimoire/
-//!   └── config/
-//!       └── grimoire.config.json
-//! ```
+//! Capture source files and resolve project configuration paths.
 
 use super::GrimoireCssError;
-use crate::buffer::add_message;
+#[cfg(not(unix))]
+use super::input_limits::{MAX_SOURCE_BYTES, exceeded};
+#[cfg(any(test, not(unix)))]
+use super::metadata_budget::PROCESS_METADATA_BUDGET;
+use super::{SourceFile, capture_budget::CaptureBudget, metadata_budget::MetadataBudget};
+mod input_version;
+#[cfg(unix)]
+mod unix_input_root;
+pub(crate) use input_version::InputVersion;
+#[cfg(not(unix))]
+use std::io::Read;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
+#[cfg(unix)]
+pub(crate) use unix_input_root::{OpenedDirectory, PreparedInput, UnixInputRoot};
 
-/// Provides filesystem operations for the Grimoire CSS system.
-///
-/// This struct implements methods for managing the file system structure
-/// required by Grimoire CSS, including configuration directories and files.
 pub struct Filesystem;
 
 impl Filesystem {
-    /// Retrieves or creates the path for the configuration file.
-    ///
-    /// This method ensures that the necessary directory structure exists
-    /// and returns the path to the grimoire.config.json file.
-    ///
-    /// # Arguments
-    ///
-    /// * `current_dir` - The base directory path to create the configuration in
-    ///
-    /// # Returns
-    ///
-    /// Returns a `PathBuf` pointing to the configuration file location
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if:
-    /// - The directory structure cannot be created
-    /// - File system permissions prevent access
+    #[cfg(not(unix))]
+    pub(crate) fn read_source_file_with_budget(
+        path: &Path,
+        budget: &Arc<CaptureBudget>,
+        metadata_budget: &Arc<MetadataBudget>,
+    ) -> Result<SourceFile, GrimoireCssError> {
+        let (file, length) = Self::open_input(path)?;
+        SourceFile::capture_reader_with_metadata(
+            Some(path),
+            &path.to_string_lossy(),
+            file,
+            length,
+            budget,
+            metadata_budget,
+        )
+    }
+
+    #[cfg(all(unix, test))]
+    pub(crate) fn read_source_file_rooted(
+        path: &Path,
+        root: &UnixInputRoot,
+    ) -> Result<SourceFile, GrimoireCssError> {
+        Self::read_prepared_with_budget(
+            root.prepare(path)?,
+            &super::PROCESS_CAPTURE_BUDGET,
+            &PROCESS_METADATA_BUDGET,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn read_prepared_with_budget(
+        prepared: PreparedInput<'_>,
+        budget: &Arc<CaptureBudget>,
+        metadata_budget: &Arc<MetadataBudget>,
+    ) -> Result<SourceFile, GrimoireCssError> {
+        let path = prepared.path().to_owned();
+        let (file, length) = prepared
+            .open()
+            .map_err(|error| Self::input_error_with_metadata(&path, error, metadata_budget))?;
+        SourceFile::capture_reader_with_metadata(
+            Some(&path),
+            &path.to_string_lossy(),
+            file,
+            length,
+            budget,
+            metadata_budget,
+        )
+    }
+
+    #[cfg(not(unix))]
+    fn open_input(path: &Path) -> Result<(impl Read, usize), GrimoireCssError> {
+        let file = fs::File::open(path)?;
+        let length = file.metadata()?.len();
+        if length > MAX_SOURCE_BYTES as u64 {
+            return Err(Self::input_error(
+                path,
+                exceeded("input bytes", MAX_SOURCE_BYTES, (0, 0)),
+            ));
+        }
+        Ok((file, length as usize))
+    }
+
+    #[cfg(not(unix))]
+    fn input_error(path: &Path, error: GrimoireCssError) -> GrimoireCssError {
+        Self::input_error_with_metadata(path, error, &PROCESS_METADATA_BUDGET)
+    }
+
+    pub(crate) fn input_error_with_metadata(
+        path: &Path,
+        error: GrimoireCssError,
+        metadata: &Arc<MetadataBudget>,
+    ) -> GrimoireCssError {
+        match error {
+            GrimoireCssError::ResourceLimit { .. } => {
+                match SourceFile::path_only_with_metadata(
+                    Some(path),
+                    &path.to_string_lossy(),
+                    metadata,
+                ) {
+                    Ok(source) => error.with_source(Arc::new(source)),
+                    Err(error) => error,
+                }
+            }
+            error => error,
+        }
+    }
+
+    /// Create missing parent directories and return the config path without writing the file.
     pub fn get_config_path(current_dir: &Path) -> Result<PathBuf, GrimoireCssError> {
         let grimoire_dir = Self::get_or_create_grimoire_path(current_dir)?;
         let config_path = grimoire_dir.join("config");
@@ -53,25 +120,7 @@ impl Filesystem {
         Ok(config_path.join("grimoire.config.json"))
     }
 
-    /// Gets or creates the path for the GrimoireCSS folder.
-    ///
-    /// This method ensures the existence of the Grimoire directory structure.
-    /// If the directories don't exist, it creates them and adds a success message
-    /// to the notification buffer.
-    ///
-    /// # Arguments
-    ///
-    /// * `cwd` - The current working directory where the Grimoire folder should be created
-    ///
-    /// # Returns
-    ///
-    /// Returns a `PathBuf` pointing to the Grimoire directory
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if:
-    /// - Directory creation fails
-    /// - File system operations are not permitted
+    /// When creating `grimoire`, also create its `config` directory.
     pub fn get_or_create_grimoire_path(cwd: &Path) -> Result<PathBuf, GrimoireCssError> {
         let grimoire_path = cwd.join("grimoire");
         if !grimoire_path.exists() {
@@ -80,10 +129,6 @@ impl Filesystem {
             if !config_path.exists() {
                 fs::create_dir(&config_path)?;
             }
-            add_message(format!(
-                "Configuration and directories created successfully at `{}`.",
-                "./grimoire"
-            ));
         }
         Ok(grimoire_path)
     }
@@ -91,9 +136,112 @@ impl Filesystem {
 
 #[cfg(test)]
 mod tests {
+    use super::super::source_capture::read_utf8_limited;
     use super::*;
-    use std::fs;
+    use std::io::Read;
+    use std::{fs, io};
     use tempfile::tempdir;
+
+    #[test]
+    fn real_file_capture_shares_retained_budget_and_preserves_original_text() {
+        let root = tempdir().unwrap();
+        let first = root.path().join("first.txt");
+        let second = root.path().join("second.txt");
+        fs::write(&first, "éé").unwrap();
+        fs::write(&second, "x").unwrap();
+        let budget = Arc::new(CaptureBudget::new(4, 2));
+        #[cfg(unix)]
+        let authority = UnixInputRoot::new(root.path()).unwrap();
+        let capture = |path: &Path| {
+            #[cfg(unix)]
+            {
+                Filesystem::read_prepared_with_budget(
+                    authority.prepare(path)?,
+                    &budget,
+                    &PROCESS_METADATA_BUDGET,
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                Filesystem::read_source_file_with_budget(path, &budget, &PROCESS_METADATA_BUDGET)
+            }
+        };
+        let captured = capture(&first).unwrap();
+        fs::write(&first, "replacement").unwrap();
+        assert_eq!(captured.content().unwrap().as_str(), "éé");
+        let failure = capture(&second).unwrap_err();
+        assert!(matches!(failure,
+            GrimoireCssError::ResourceLimit { resource: "captured content bytes", source_file: Some(source), .. }
+                if source.path() == Some(second.as_path()) && source.content().is_none()
+        ));
+        drop(captured);
+        assert_eq!(capture(&second).unwrap().content().unwrap().as_str(), "x");
+    }
+
+    struct ShortReader {
+        data: io::Cursor<Vec<u8>>,
+        interrupt: bool,
+        fail_at: Option<u64>,
+    }
+
+    impl Read for ShortReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.interrupt {
+                self.interrupt = false;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.fail_at == Some(self.data.position()) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let count = buffer.len().min(1);
+            self.data.read(&mut buffer[..count])
+        }
+    }
+
+    #[test]
+    fn bounded_reader_handles_short_utf8_reads_and_inaccurate_hints() {
+        for hint in [0, 1, 4, 100] {
+            let reader = ShortReader {
+                data: io::Cursor::new("éé".as_bytes().to_vec()),
+                interrupt: true,
+                fail_at: None,
+            };
+            assert_eq!(read_utf8_limited(reader, 4, hint, None).unwrap(), "éé");
+        }
+        let mut reader = io::Cursor::new(b"abcde-and-more".as_slice());
+        assert!(matches!(
+            read_utf8_limited(&mut reader, 4, 0, None),
+            Err(GrimoireCssError::ResourceLimit { limit: 4, .. })
+        ));
+        assert_eq!(
+            reader.position(),
+            5,
+            "capture reads only limit plus a stack probe"
+        );
+    }
+
+    #[test]
+    fn bounded_reader_does_not_hide_decode_or_partial_io_errors() {
+        assert!(
+            matches!(read_utf8_limited(io::Cursor::new([0xff]), 4, 1, None), Err(GrimoireCssError::Io(error)) if error.kind()==io::ErrorKind::InvalidData)
+        );
+        let reader = ShortReader {
+            data: io::Cursor::new(b"abcd".to_vec()),
+            interrupt: false,
+            fail_at: Some(2),
+        };
+        assert!(
+            matches!(read_utf8_limited(reader, 4, 1, None), Err(GrimoireCssError::Io(error)) if error.kind()==io::ErrorKind::PermissionDenied)
+        );
+        let reader = ShortReader {
+            data: io::Cursor::new(b"abcd".to_vec()),
+            interrupt: false,
+            fail_at: Some(4),
+        };
+        assert!(
+            matches!(read_utf8_limited(reader, 4, 4, None), Err(GrimoireCssError::Io(error)) if error.kind()==io::ErrorKind::PermissionDenied)
+        );
+    }
 
     #[test]
     fn test_get_or_create_grimoire_path_creates_directory() {

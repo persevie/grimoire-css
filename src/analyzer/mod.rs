@@ -1,13 +1,24 @@
+mod session;
+mod workspace;
 #[cfg(feature = "mcp")]
 use crate::transmutator::{Transmutation, TransmuteOptions, transmute_css, transmute_paths};
 use crate::{
     GrimoireCssError, Spell,
     config::{ConfigFs, external_config_files},
-    core::{Filesystem, css_builder::CssBuilder, parser::Parser},
+    core::{
+        Filesystem,
+        css_builder::CssBuilder,
+        input_paths::{literal_pattern, resolve_pattern},
+        invalid_value::{INVALID_VALUE, spell_value_warning},
+        token_policy::{LiteralKind, spell_literals, token_finding, tokens_with_value},
+        unitless_length::{unitless_length, unitless_length_text},
+        variable_reference::{variable_issue, variable_issue_text},
+    },
     infrastructure::LightningCssOptimizer,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+pub use session::{AnalysisRequest, AnalysisSession, AnalysisSnapshot};
 #[cfg(feature = "mcp")]
 use std::io::Write;
 use std::{
@@ -15,6 +26,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(feature = "mcp")]
+pub(crate) use workspace::WorkspaceRequest;
+pub use workspace::{AnalysisTask, AnalysisWorkspace};
 
 use glob::glob;
 
@@ -40,6 +54,28 @@ pub struct DryCandidate {
     pub tokens: Vec<String>,
     pub support: usize,
     pub occurrences: Vec<DryOccurrence>,
+}
+
+/// A color or a length that the sources write as a literal.
+#[derive(Debug, Clone, Serialize)]
+pub struct RepeatedValue {
+    /// The literal in lower case; a short hex color has two digits for each one.
+    pub value: String,
+    /// `"color"` or `"length"`.
+    pub kind: &'static str,
+    pub count: usize,
+    /// The tokens of the project that have this value, without `$`.
+    pub tokens: Vec<String>,
+    pub occurrences: Vec<TokenOccurrence>,
+}
+
+/// The literals of the sources that could be tokens.
+#[derive(Debug, Clone, Serialize)]
+pub struct RepeatedValuesResult {
+    /// Literals that no token has and that occur at least `min_uses` times.
+    pub repeated: Vec<RepeatedValue>,
+    /// Literals that a token of the project already has.
+    pub use_variable: Vec<RepeatedValue>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,7 +144,36 @@ pub struct VariableReference {
 #[derive(Debug, Clone, Serialize)]
 pub struct GrimoireVariableDefinition {
     pub name: String,
+    /// The value of a config variable, or `var(--name)` for a token that the CSS of the
+    /// project declares.
     pub value: String,
+    /// `"css"` for a CSS token; absent for a config variable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+    /// The value of each declaration of a CSS token.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+}
+
+impl GrimoireVariableDefinition {
+    fn config(name: String, value: String) -> Self {
+        Self {
+            name,
+            value,
+            source: None,
+            values: Vec::new(),
+        }
+    }
+
+    /// The tokens that the CSS of the project declares, for `list vars` and `config`.
+    fn css(tokens: &crate::core::css_tokens::CssTokens) -> impl Iterator<Item = Self> + '_ {
+        tokens.iter().map(|(name, values)| Self {
+            name: name.to_string(),
+            value: format!("var(--{name})"),
+            source: Some("css"),
+            values: values.to_vec(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,6 +218,15 @@ pub struct ConfigSummary {
     pub css_custom_properties: Vec<String>,
     pub external_scroll_files: Vec<String>,
     pub external_variable_files: Vec<String>,
+    /// The area names of the project; the key is absent when the config has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<GrimoireVariableDefinition>,
+    /// The clause names of the project; the key is absent when the config has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clauses: Vec<GrimoireVariableDefinition>,
+    /// The token mode of the config key `tokens`; absent when the mode is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::core::TokenPolicyJSON>,
 }
 
 #[cfg(feature = "mcp")]
@@ -468,7 +542,7 @@ impl Analyzer {
             .iter_errors(&instance)
             .map(|error| ValidationIssue {
                 stage: "schema".to_string(),
-                path: error.instance_path.to_string(),
+                path: error.instance_path().to_string(),
                 message: error.to_string(),
             })
             .collect::<Vec<_>>();
@@ -585,6 +659,7 @@ impl Analyzer {
         options: TransmuteOptions,
         replace: bool,
     ) -> Result<CssImportResult, GrimoireCssError> {
+        let worker = crate::core::build_workers::WorkerPermit::acquire(None)?;
         let config_path = current_dir.join("grimoire/config/grimoire.config.json");
         if !config_path.is_file() {
             return Err(GrimoireCssError::InvalidInput(
@@ -684,6 +759,8 @@ impl Analyzer {
         let encoded = serde_json::to_vec_pretty(&external)?;
         atomic_write(&target, &encoded, previous.is_some())?;
 
+        // The composite engine check admits its snapshot/build separately.
+        drop(worker);
         match Self::check_project(current_dir) {
             Ok(project_check) if project_check.valid => Ok(CssImportResult {
                 valid: true,
@@ -736,31 +813,49 @@ impl Analyzer {
     pub fn check_project(current_dir: &Path) -> Result<ProjectCheckResult, GrimoireCssError> {
         let config = Self::validate_config(current_dir)?;
         if !config.valid {
-            return Ok(ProjectCheckResult {
-                valid: false,
-                config,
-                spells_valid: false,
-                spell_errors: Vec::new(),
-                lint_clean: false,
-                lint: LintResult {
-                    errors: Vec::new(),
-                    warnings: Vec::new(),
-                    notes: Vec::new(),
-                },
-                build: BuildCheckResult {
-                    attempted: false,
-                    successful: false,
-                    error: Some("Build skipped because the configuration is invalid".to_string()),
-                },
-            });
+            return Ok(Self::invalid_project_check(config));
         }
-
-        let index = Self::index(current_dir, 0)?;
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        let index = Self::index_snapshot(&snapshot, 0)?;
+        let lint = Self::lint_snapshot(&snapshot)?;
+        Ok(Self::project_check_parts(
+            config,
+            index,
+            lint,
+            crate::build(current_dir).map(drop),
+        ))
+    }
+    #[cfg(feature = "mcp")]
+    pub(crate) fn invalid_project_check(config: ConfigValidationResult) -> ProjectCheckResult {
+        ProjectCheckResult {
+            valid: false,
+            config,
+            spells_valid: false,
+            spell_errors: Vec::new(),
+            lint_clean: false,
+            lint: LintResult {
+                errors: Vec::new(),
+                warnings: Vec::new(),
+                notes: Vec::new(),
+            },
+            build: BuildCheckResult {
+                attempted: false,
+                successful: false,
+                error: Some("Build skipped because the configuration is invalid".into()),
+            },
+        }
+    }
+    #[cfg(feature = "mcp")]
+    pub(crate) fn project_check_parts(
+        config: ConfigValidationResult,
+        index: IndexResult,
+        lint: LintResult,
+        build: Result<(), GrimoireCssError>,
+    ) -> ProjectCheckResult {
         let spells_valid = index.errors.is_empty();
-        let spell_errors = index.errors;
-        let lint = Self::lint(current_dir)?;
         let lint_clean = lint.errors.is_empty() && lint.warnings.is_empty();
-        let build = match crate::build_with_options(current_dir, false) {
+        let build = match build {
             Ok(()) => BuildCheckResult {
                 attempted: true,
                 successful: true,
@@ -772,22 +867,29 @@ impl Analyzer {
                 error: Some(error.to_string()),
             },
         };
-        let valid = config.valid && spells_valid && lint_clean && build.successful;
-
-        Ok(ProjectCheckResult {
-            valid,
+        ProjectCheckResult {
+            valid: config.valid && spells_valid && lint_clean && build.successful,
             config,
             spells_valid,
-            spell_errors,
+            spell_errors: index.errors,
             lint_clean,
             lint,
             build,
-        })
+        }
     }
 
     /// Finds variable and Scroll references, with a fallback to Spell references.
     pub fn refs(current_dir: &Path, target: &str) -> Result<Value, GrimoireCssError> {
-        let config = Self::load_config(current_dir)?;
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::refs_snapshot(&snapshot, target)
+    }
+
+    pub fn refs_snapshot(
+        snapshot: &AnalysisSnapshot,
+        target: &str,
+    ) -> Result<Value, GrimoireCssError> {
+        let config = snapshot.config.as_ref();
         let is_dollar = target.starts_with('$');
         let variable = target.trim_start_matches('$');
         let known_variable = config
@@ -801,19 +903,19 @@ impl Analyzer {
         let mut results = Vec::new();
 
         if is_dollar || known_variable {
-            let references = Self::refs_grimoire_variable(current_dir, variable)?;
+            let references = Self::refs_grimoire_variable_snapshot(snapshot, variable)?;
             if !references.is_empty() {
                 results.push(json!({"kind":"var","name":variable,"refs":references}));
             }
         }
         if known_scroll {
-            let references = Self::refs_scroll(current_dir, target)?;
+            let references = Self::refs_scroll_snapshot(snapshot, target)?;
             if !references.is_empty() {
                 results.push(json!({"kind":"scroll","name":target,"refs":references}));
             }
         }
         if results.is_empty() && !is_dollar {
-            let references = Self::refs_spell(current_dir, target)?;
+            let references = Self::refs_spell_snapshot(snapshot, target)?;
             if !references.is_empty() {
                 results.push(json!({"kind":"spell","name":target,"refs":references}));
             }
@@ -837,6 +939,17 @@ impl Analyzer {
         token: Option<&str>,
         top: usize,
     ) -> Result<Value, GrimoireCssError> {
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::stats_snapshot(&snapshot, group, token, top)
+    }
+
+    pub fn stats_snapshot(
+        snapshot: &AnalysisSnapshot,
+        group: Option<&str>,
+        token: Option<&str>,
+        top: usize,
+    ) -> Result<Value, GrimoireCssError> {
         let group = group.unwrap_or("all");
         if !matches!(group, "all" | "spells" | "scrolls" | "vars") {
             return Err(GrimoireCssError::InvalidInput(format!(
@@ -844,8 +957,8 @@ impl Analyzer {
             )));
         }
 
-        let config = Self::load_config(current_dir)?;
-        let index = Self::index(current_dir, top)?;
+        let config = snapshot.config.as_ref();
+        let index = Self::index_snapshot(snapshot, top)?;
         let mut output = serde_json::Map::new();
         output.insert("top".to_string(), json!(top));
 
@@ -862,7 +975,7 @@ impl Analyzer {
                 .is_some_and(|scrolls| scrolls.contains_key(token));
 
             if known_variable {
-                let references = Self::refs_grimoire_variable(current_dir, variable)?;
+                let references = Self::refs_grimoire_variable_snapshot(snapshot, variable)?;
                 output.insert(
                     "token".to_string(),
                     json!({"kind":"var","name":variable,"count":references.len()}),
@@ -878,7 +991,7 @@ impl Analyzer {
                     json!({"kind":"scroll","name":token,"count":count}),
                 );
             } else {
-                let count = Self::spell_count(current_dir, token)?;
+                let count = Self::refs_spell_snapshot(snapshot, token)?.len() as u64;
                 output.insert(
                     "token".to_string(),
                     if count > 0 {
@@ -926,7 +1039,7 @@ impl Analyzer {
             let mut items = Vec::new();
             for variable in variables {
                 items.push(SpellFrequency {
-                    count: Self::refs_grimoire_variable(current_dir, &variable)?.len() as u64,
+                    count: Self::refs_grimoire_variable_snapshot(snapshot, &variable)?.len() as u64,
                     spell: variable,
                 });
             }
@@ -938,7 +1051,7 @@ impl Analyzer {
         Ok(Value::Object(output))
     }
 
-    /// Explain a single class token (e.g. `md3-btn`, `box=10px_20px`, `hover:bg-c=red`).
+    /// Explain a spell such as `{:hover}background-color:red` or a configured scroll.
     ///
     /// Returns:
     /// - resolved spells (scroll expansion if applicable)
@@ -951,15 +1064,16 @@ impl Analyzer {
         Self::explain_class_token_with_config(&config_fs, class_token)
     }
 
-    fn explain_class_token_with_config(
+    pub(crate) fn explain_class_token_with_config(
         config_fs: &ConfigFs,
         class_token: &str,
     ) -> Result<ExplainClassTokenResult, GrimoireCssError> {
         let shared_spells = config_fs.shared_spells.clone();
-        let spell = Spell::new(
+        let spell = Spell::new_with_names(
             class_token,
             &shared_spells,
             &config_fs.scrolls,
+            &config_fs.names,
             (0, 0),
             None,
         )?
@@ -969,21 +1083,18 @@ impl Analyzer {
             ))
         })?;
 
-        let expanded_spells: Vec<String> = if let Some(scroll_spells) = &spell.scroll_spells {
-            scroll_spells
-                .iter()
-                .map(|s| s.raw_spell.clone())
-                .collect::<Vec<String>>()
-        } else {
-            vec![spell.raw_spell.clone()]
-        };
+        let expanded_spells = spell.expanded_spellings().collect::<Result<Vec<_>, _>>()?;
 
-        let optimizer = LightningCssOptimizer::new_from_with_printer_minify("", false)?;
+        // The same CSS as a build without --optimize.
+        let optimizer = LightningCssOptimizer::plain();
         let builder = CssBuilder::new(
             &optimizer,
             &config_fs.variables,
             &config_fs.custom_animations,
-        )?;
+        )?
+        .with_names(&config_fs.names)?
+        .with_tokens(&config_fs.tokens)?
+        .with_css_tokens(&config_fs.css_tokens)?;
         let css = builder.combine_spells_to_optimized_css_string(&[spell])?;
 
         Ok(ExplainClassTokenResult {
@@ -998,16 +1109,26 @@ impl Analyzer {
         let config_path = Filesystem::get_config_path(current_dir)?;
         let config_dir = config_path.parent().unwrap_or(current_dir);
 
-        let projects = config_fs
-            .projects
-            .iter()
-            .map(|p| ConfigProjectSummary {
-                name: p.project_name.clone(),
-                input_paths: p.input_paths.clone(),
-                output_dir_path: p.output_dir_path.clone(),
-                single_output_file_name: p.single_output_file_name.clone(),
-            })
-            .collect::<Vec<_>>();
+        let mut projects = Vec::new();
+        for project in &config_fs.projects {
+            let mut input_paths = Vec::new();
+            for pattern in &project.input_paths {
+                for path in resolve_pattern(current_dir, pattern, project.exclude_implicit_inputs)?
+                {
+                    input_paths.push(if Path::new(pattern).is_relative() {
+                        Self::to_rel(current_dir, &path)
+                    } else {
+                        path.to_string_lossy().into_owned()
+                    });
+                }
+            }
+            projects.push(ConfigProjectSummary {
+                name: project.project_name.clone(),
+                input_paths,
+                output_dir_path: project.output_dir_path.clone(),
+                single_output_file_name: project.single_output_file_name.clone(),
+            });
+        }
 
         let mut scrolls = config_fs
             .scrolls
@@ -1021,7 +1142,8 @@ impl Analyzer {
             .clone()
             .unwrap_or_default()
             .into_iter()
-            .map(|(name, value)| GrimoireVariableDefinition { name, value })
+            .map(|(name, value)| GrimoireVariableDefinition::config(name, value))
+            .chain(GrimoireVariableDefinition::css(&config_fs.css_tokens))
             .collect::<Vec<_>>();
 
         let shared_spells = Self::sorted_set(config_fs.shared_spells.clone());
@@ -1045,7 +1167,19 @@ impl Analyzer {
             .map(|p| Self::to_rel(current_dir, &p))
             .collect::<Vec<_>>();
 
+        let named = |names: &std::collections::BTreeMap<String, String>| {
+            names
+                .iter()
+                .map(|(name, value)| {
+                    GrimoireVariableDefinition::config(name.clone(), value.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+
         Ok(ConfigSummary {
+            areas: named(&config_fs.names.areas),
+            clauses: named(&config_fs.names.clauses),
+            tokens: config_fs.tokens.to_json(),
             config_path: Self::to_rel(current_dir, &config_path),
             projects,
             scrolls,
@@ -1059,19 +1193,17 @@ impl Analyzer {
     }
 
     pub fn index(current_dir: &Path, top: usize) -> Result<IndexResult, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let parser = Parser::new();
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::index_snapshot(&snapshot, top)
+    }
 
-        let mut files = HashSet::<PathBuf>::new();
-        for project in &config_fs.projects {
-            for pattern in &project.input_paths {
-                for path in Self::expand_input_pattern(current_dir, pattern)? {
-                    if path.is_file() {
-                        files.insert(path);
-                    }
-                }
-            }
-        }
+    pub fn index_snapshot(
+        snapshot: &AnalysisSnapshot,
+        top: usize,
+    ) -> Result<IndexResult, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
 
         let mut scroll_references: Vec<ScrollReference> = Vec::new();
         let mut errors: Vec<IndexError> = Vec::new();
@@ -1081,33 +1213,34 @@ impl Analyzer {
         let mut css_variables_read: HashSet<String> = HashSet::new();
         let mut css_variables_written: HashSet<String> = HashSet::new();
 
-        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-        file_list.sort();
+        let file_list: Vec<_> = snapshot
+            .project_files()
+            .map(|(path, _)| path.clone())
+            .collect();
 
         for file_path in &file_list {
-            let content = match fs::read_to_string(file_path) {
-                Ok(c) => c,
-                Err(e) => {
+            let view = match &snapshot.files[file_path].view {
+                Ok(view) => view,
+                Err(message) => {
                     errors.push(IndexError {
                         file: Self::to_rel(current_dir, file_path),
                         byte_offset: 0,
                         byte_len: 0,
-                        message: format!("Failed to read file: {e}"),
+                        message: message.clone(),
                     });
                     continue;
                 }
             };
 
-            let line_index = LineIndex::new(&content);
-
-            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-            // This method is available only when built with `--features analyzer`.
-            parser.collect_candidates_all(&content, &mut candidates)?;
-
-            for (token, (byte_offset, byte_len)) in candidates {
+            for item in view.occurrences() {
+                let token = item.token.to_owned();
+                let (byte_offset, byte_len) = item.byte_span;
                 token_occurrences += 1;
 
-                let (line, column) = line_index.line_col(byte_offset);
+                let (line, column) = (
+                    item.range.start.line as usize + 1,
+                    item.range.start.byte_column as usize + 1,
+                );
                 let occurrence = TokenOccurrence {
                     token: token.clone(),
                     file: Self::to_rel(current_dir, file_path),
@@ -1117,10 +1250,11 @@ impl Analyzer {
                     column,
                 };
 
-                let parsed = Spell::new(
+                let parsed = Spell::new_with_names(
                     &token,
                     &config_fs.shared_spells,
                     &config_fs.scrolls,
+                    &config_fs.names,
                     (byte_offset, byte_len),
                     None,
                 );
@@ -1139,11 +1273,11 @@ impl Analyzer {
                     }
                 };
 
-                if let Some(expanded_spells) = &spell.scroll_spells {
-                    // `scroll_spells` is used for both scroll invocations AND template tokens.
-                    // Only treat it as a scroll reference when the component (scroll name) exists.
+                if spell.scroll_spells.is_some() {
+                    // Expanded property spells retain their named scroll invocation. A
+                    // declaration group expands in the same way but names no scroll.
                     let scroll_name = spell.component().to_string();
-                    if !scroll_name.is_empty() {
+                    if !scroll_name.is_empty() && !spell.is_declaration_group() {
                         let arity = if spell.component_target().is_empty() {
                             0
                         } else {
@@ -1157,15 +1291,31 @@ impl Analyzer {
                         });
                     }
 
-                    for inner in expanded_spells {
+                    // Validate the entire invocation before publishing any of
+                    // its counts or variable usage to the index.
+                    let expanded = match spell.expanded_spellings().collect::<Result<Vec<_>, _>>() {
+                        Ok(expanded) => expanded,
+                        Err(
+                            error @ (GrimoireCssError::InvalidInput(_)
+                            | GrimoireCssError::InvalidSpellFormat { .. }),
+                        ) => {
+                            errors.push(IndexError {
+                                file: occurrence.file.clone(),
+                                byte_offset,
+                                byte_len,
+                                message: format!("Scroll '{token}': {error}"),
+                            });
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    for expanded in expanded {
                         Self::collect_css_variable_usage(
-                            &inner.raw_spell,
+                            &expanded,
                             &mut css_variables_read,
                             &mut css_variables_written,
                         );
-                        *expanded_spell_counts
-                            .entry(inner.raw_spell.clone())
-                            .or_default() += 1;
+                        *expanded_spell_counts.entry(expanded).or_default() += 1;
                     }
                 } else {
                     Self::collect_css_variable_usage(
@@ -1205,104 +1355,226 @@ impl Analyzer {
         min_support: usize,
         min_items: usize,
     ) -> Result<DryCandidatesResult, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let parser = Parser::new();
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::dry_candidates_snapshot(&snapshot, min_support, min_items)
+    }
 
-        let mut files = HashSet::<PathBuf>::new();
-        for project in &config_fs.projects {
-            for pattern in &project.input_paths {
-                for path in Self::expand_input_pattern(current_dir, pattern)? {
-                    if path.is_file() {
-                        files.insert(path);
-                    }
+    /// The color and length literals of the sources, counted by value.
+    ///
+    /// A literal is what the token mode reads as one; the level of the mode does not
+    /// matter, its lists `also` and `except` do. Both lists are sorted by the count from the
+    /// largest, then by the value.
+    pub fn repeated_values(
+        current_dir: &Path,
+        min_uses: usize,
+    ) -> Result<RepeatedValuesResult, GrimoireCssError> {
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
+        let declared = crate::core::variable_reference::Declared {
+            variables: config_fs.variables.as_deref().unwrap_or_default(),
+            css: &config_fs.css_tokens,
+        };
+        // Each distinct token is parsed once; each occurrence counts.
+        let mut literals_of: HashMap<&str, Vec<(LiteralKind, String)>> = HashMap::new();
+        let mut found: HashMap<(LiteralKind, String), Vec<TokenOccurrence>> = HashMap::new();
+        for (file_path, entry) in snapshot.project_files() {
+            let Ok(view) = entry.as_ref() else {
+                continue;
+            };
+            for item in view.occurrences() {
+                let literals = literals_of.entry(item.token).or_insert_with(|| {
+                    Spell::new_with_names(
+                        item.token,
+                        &config_fs.shared_spells,
+                        &config_fs.scrolls,
+                        &config_fs.names,
+                        item.byte_span,
+                        None,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|spell| spell_literals(&spell, &config_fs.tokens))
+                    .unwrap_or_default()
+                });
+                for literal in literals.iter() {
+                    found
+                        .entry(literal.clone())
+                        .or_default()
+                        .push(TokenOccurrence {
+                            token: item.token.to_string(),
+                            file: Self::to_rel(current_dir, file_path),
+                            byte_offset: item.byte_span.0,
+                            byte_len: item.byte_span.1,
+                            line: item.range.start.line as usize + 1,
+                            column: item.range.start.byte_column as usize + 1,
+                        });
                 }
             }
         }
-
-        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-        file_list.sort();
-
-        let mut occurrences: Vec<DryOccurrence> = Vec::new();
-        for file_path in &file_list {
-            let content = match fs::read_to_string(file_path) {
-                Ok(c) => c,
-                Err(_) => continue,
+        let mut repeated = Vec::new();
+        let mut use_variable = Vec::new();
+        for ((kind, value), occurrences) in found {
+            let tokens = tokens_with_value(declared, &value)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            let item = RepeatedValue {
+                kind: match kind {
+                    LiteralKind::Color => "color",
+                    LiteralKind::Length => "length",
+                },
+                count: occurrences.len(),
+                value,
+                occurrences,
+                tokens,
             };
+            if !item.tokens.is_empty() {
+                use_variable.push(item);
+            } else if item.count >= min_uses {
+                repeated.push(item);
+            }
+        }
+        for list in [&mut repeated, &mut use_variable] {
+            list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+        }
+        Ok(RepeatedValuesResult {
+            repeated,
+            use_variable,
+        })
+    }
 
-            let line_index = LineIndex::new(&content);
+    pub fn dry_candidates_snapshot(
+        snapshot: &AnalysisSnapshot,
+        min_support: usize,
+        min_items: usize,
+    ) -> Result<DryCandidatesResult, GrimoireCssError> {
+        Self::dry_candidates_inner(snapshot, min_support, min_items, None)
+    }
+    pub fn dry_candidates_snapshot_cancellable(
+        snapshot: &AnalysisSnapshot,
+        min_support: usize,
+        min_items: usize,
+        cancel: &crate::Cancellation,
+    ) -> Result<DryCandidatesResult, GrimoireCssError> {
+        Self::dry_candidates_inner(snapshot, min_support, min_items, Some(cancel))
+    }
+    fn dry_candidates_inner(
+        snapshot: &AnalysisSnapshot,
+        min_support: usize,
+        min_items: usize,
+        cancel: Option<&crate::Cancellation>,
+    ) -> Result<DryCandidatesResult, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
 
-            let mut groups: Vec<crate::core::parser::RegularClassGroup> = Vec::new();
-            // Analyzer-only API.
-            parser.collect_regular_class_groups(&content, &mut groups)?;
+        let file_list: Vec<_> = snapshot.project_files().map(|(path, _)| path).collect();
 
-            for g in groups {
+        // Mining borrows the accepted index; only returned DTOs own token text.
+        struct SourceGroup<'a> {
+            file: &'a Path,
+            line: usize,
+            column: usize,
+            tokens: Vec<&'a str>,
+        }
+        let mut occurrences: Vec<SourceGroup<'_>> = Vec::new();
+        for &file_path in &file_list {
+            if let Some(cancel) = cancel {
+                cancel.control().check()?;
+            }
+            let Ok(view) = &snapshot.files[file_path].view else {
+                continue;
+            };
+            for g in view.groups() {
                 // Keep only tokens that parse as Grimoire spells/scroll invocations.
-                let mut toks: Vec<(String, (usize, usize))> = Vec::new();
-                for (t, span) in g.tokens {
-                    if t.is_empty() {
+                let mut norm = Vec::new();
+                let mut first_position = None;
+                for item in g.tokens() {
+                    let token = item.token;
+                    if token.is_empty() {
                         continue;
                     }
-
-                    let parsed =
-                        Spell::new(&t, &config_fs.shared_spells, &config_fs.scrolls, span, None)?;
-
+                    let parsed = Spell::new_with_names(
+                        token,
+                        &config_fs.shared_spells,
+                        &config_fs.scrolls,
+                        &config_fs.names,
+                        item.byte_span,
+                        None,
+                    )?;
                     if parsed.is_some() {
-                        toks.push((t, span));
+                        first_position.get_or_insert(item.range.start);
+                        norm.push(token);
                     }
                 }
-
-                if toks.len() < min_items {
+                if norm.len() < min_items {
                     continue;
                 }
-
-                // Normalize tokens for set comparisons (order-insensitive, de-dup).
-                let mut norm: Vec<String> = toks.iter().map(|(t, _)| t.clone()).collect();
+                // Keep source coordinates before sorting/de-duplicating the set.
                 norm.sort();
                 norm.dedup();
                 if norm.len() < min_items {
                     continue;
                 }
-
-                let (line, column) = line_index.line_col(toks[0].1.0);
-
-                occurrences.push(DryOccurrence {
-                    file: Self::to_rel(current_dir, file_path),
-                    line,
-                    column,
+                let first = first_position.expect("selected group occurrence");
+                occurrences.push(SourceGroup {
+                    file: file_path,
+                    line: first.line as usize + 1,
+                    column: first.byte_column as usize + 1,
                     tokens: norm,
                 });
             }
         }
 
-        // Mine frequent intersections via pairwise set intersections.
-        let mut candidate_support: HashMap<String, (Vec<String>, HashSet<usize>)> = HashMap::new();
-
-        for i in 0..occurrences.len() {
-            for j in (i + 1)..occurrences.len() {
-                let inter = intersect_sorted(&occurrences[i].tokens, &occurrences[j].tokens);
-                if inter.len() < min_items {
-                    continue;
+        // Equal token sets have equal intersections. Mine each distinct set pair
+        // once, then expand support back to every original source occurrence.
+        let mut grouped: HashMap<&[&str], Vec<usize>> = HashMap::new();
+        for (index, occurrence) in occurrences.iter().enumerate() {
+            grouped.entry(&occurrence.tokens).or_default().push(index);
+        }
+        let mut groups: Vec<_> = grouped.into_iter().collect();
+        groups.sort_by(|a, b| a.0.cmp(b.0));
+        let mut candidate_support: HashMap<String, (Vec<&str>, HashSet<usize>)> = HashMap::new();
+        for (i, (tokens, sources)) in groups.iter().enumerate() {
+            if let Some(cancel) = cancel {
+                cancel.control().check()?;
+            }
+            // A set can intersect with itself only if two real groups have it.
+            if sources.len() >= 2 {
+                candidate_support
+                    .entry(tokens.join("\u{1f}"))
+                    .or_insert_with(|| (tokens.to_vec(), HashSet::new()));
+            }
+            for (j, (other, _)) in groups.iter().enumerate().skip(i + 1) {
+                if (j - i) & 63 == 0
+                    && let Some(cancel) = cancel
+                {
+                    cancel.control().check()?;
                 }
-
-                let key = inter.join("\u{1f}");
-                let entry = candidate_support
-                    .entry(key)
-                    .or_insert_with(|| (inter.clone(), HashSet::new()));
-                entry.1.insert(i);
-                entry.1.insert(j);
+                let inter = intersect_sorted(tokens, other);
+                if inter.len() >= min_items {
+                    candidate_support
+                        .entry(inter.join("\u{1f}"))
+                        .or_insert_with(|| (inter, HashSet::new()));
+                }
+            }
+        }
+        for (tokens, support) in candidate_support.values_mut() {
+            for (index, (original, sources)) in groups.iter().enumerate() {
+                if index & 63 == 0
+                    && let Some(cancel) = cancel
+                {
+                    cancel.control().check()?;
+                }
+                if is_subset(tokens, original) {
+                    support.extend(sources.iter().copied());
+                }
             }
         }
 
-        // Expand support: if an occurrence contains all tokens, include it.
-        for (_, (tokens, support)) in candidate_support.iter_mut() {
-            for (idx, occ) in occurrences.iter().enumerate() {
-                if is_subset(tokens, &occ.tokens) {
-                    support.insert(idx);
-                }
-            }
-        }
-
-        let mut candidates: Vec<(Vec<String>, Vec<usize>)> = candidate_support
+        let mut candidates: Vec<(Vec<&str>, Vec<usize>)> = candidate_support
             .into_values()
             .filter_map(|(tokens, support)| {
                 if support.len() >= min_support {
@@ -1316,8 +1588,8 @@ impl Analyzer {
             .collect();
 
         // Prune redundant candidates: drop strict subsets with identical support.
-        candidates.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        let mut kept: Vec<(Vec<String>, Vec<usize>)> = Vec::new();
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0.len()));
+        let mut kept: Vec<(Vec<&str>, Vec<usize>)> = Vec::new();
         'outer: for (toks, supp) in candidates {
             for (kt, ks) in &kept {
                 if ks == &supp && is_subset(&toks, kt) {
@@ -1331,21 +1603,34 @@ impl Analyzer {
         for (tokens, support) in kept {
             let occs = support
                 .iter()
-                .map(|&i| occurrences[i].clone())
+                .map(|&i| {
+                    let source = &occurrences[i];
+                    DryOccurrence {
+                        file: Self::to_rel(current_dir, source.file),
+                        line: source.line,
+                        column: source.column,
+                        tokens: source
+                            .tokens
+                            .iter()
+                            .map(|token| (*token).to_owned())
+                            .collect(),
+                    }
+                })
                 .collect::<Vec<_>>();
             out.push(DryCandidate {
                 support: occs.len(),
-                tokens,
+                tokens: tokens.into_iter().map(str::to_owned).collect(),
                 occurrences: occs,
             });
         }
 
-        // Prefer bigger clusters first.
+        // Prefer bigger clusters first. Equal ones keep the order of their spells.
         out.sort_by(|a, b| {
             b.tokens
                 .len()
                 .cmp(&a.tokens.len())
                 .then_with(|| b.support.cmp(&a.support))
+                .then_with(|| a.tokens.cmp(&b.tokens))
         });
 
         Ok(DryCandidatesResult {
@@ -1364,41 +1649,54 @@ impl Analyzer {
         Ok(index.scroll_references)
     }
 
+    pub fn refs_scroll_snapshot(
+        snapshot: &AnalysisSnapshot,
+        scroll_name: &str,
+    ) -> Result<Vec<ScrollReference>, GrimoireCssError> {
+        let mut index = Self::index_snapshot(snapshot, 0)?;
+        index
+            .scroll_references
+            .retain(|reference| reference.scroll == scroll_name);
+        Ok(index.scroll_references)
+    }
+
     pub fn refs_spell(
         current_dir: &Path,
         raw_spell: &str,
     ) -> Result<Vec<SpellReference>, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let parser = Parser::new();
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::refs_spell_snapshot(&snapshot, raw_spell)
+    }
 
-        let mut files = HashSet::<PathBuf>::new();
-        for project in &config_fs.projects {
-            for pattern in &project.input_paths {
-                for path in Self::expand_input_pattern(current_dir, pattern)? {
-                    if path.is_file() {
-                        files.insert(path);
-                    }
-                }
-            }
-        }
+    pub fn refs_spell_snapshot(
+        snapshot: &AnalysisSnapshot,
+        raw_spell: &str,
+    ) -> Result<Vec<SpellReference>, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
 
-        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-        file_list.sort();
+        let file_list: Vec<_> = snapshot
+            .project_files()
+            .map(|(path, _)| path.clone())
+            .collect();
 
         let mut refs: Vec<SpellReference> = Vec::new();
 
         for file_path in &file_list {
-            let content = fs::read_to_string(file_path)?;
-            let line_index = LineIndex::new(&content);
+            let view = snapshot.files[file_path]
+                .view
+                .as_ref()
+                .map_err(|message| GrimoireCssError::InvalidInput(message.clone()))?;
 
-            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-            parser.collect_candidates_all(&content, &mut candidates)?;
-
-            for (token, (byte_offset, byte_len)) in candidates {
-                let parsed = Spell::new(
+            for item in view.occurrences() {
+                let token = item.token.to_owned();
+                let (byte_offset, byte_len) = item.byte_span;
+                let parsed = Spell::new_with_names(
                     &token,
                     &config_fs.shared_spells,
                     &config_fs.scrolls,
+                    &config_fs.names,
                     (byte_offset, byte_len),
                     None,
                 );
@@ -1408,7 +1706,10 @@ impl Analyzer {
                     _ => continue,
                 };
 
-                let (line, column) = line_index.line_col(byte_offset);
+                let (line, column) = (
+                    item.range.start.line as usize + 1,
+                    item.range.start.byte_column as usize + 1,
+                );
                 let occurrence = TokenOccurrence {
                     token: token.clone(),
                     file: Self::to_rel(current_dir, file_path),
@@ -1418,9 +1719,9 @@ impl Analyzer {
                     column,
                 };
 
-                if let Some(scroll_spells) = &spell.scroll_spells {
-                    for inner in scroll_spells {
-                        if inner.raw_spell == raw_spell {
+                if spell.scroll_spells.is_some() {
+                    for expanded in spell.expanded_spellings() {
+                        if expanded? == raw_spell {
                             refs.push(SpellReference {
                                 spell: raw_spell.to_string(),
                                 occurrence: occurrence.clone(),
@@ -1455,8 +1756,17 @@ impl Analyzer {
         current_dir: &Path,
         variable: &str,
     ) -> Result<Vec<VariableReference>, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let parser = Parser::new();
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::refs_variable_snapshot(&snapshot, variable)
+    }
+
+    pub fn refs_variable_snapshot(
+        snapshot: &AnalysisSnapshot,
+        variable: &str,
+    ) -> Result<Vec<VariableReference>, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
 
         let variable = if variable.starts_with("--") {
             variable.to_string()
@@ -1464,35 +1774,28 @@ impl Analyzer {
             format!("--{variable}")
         };
 
-        let mut files = HashSet::<PathBuf>::new();
-        for project in &config_fs.projects {
-            for pattern in &project.input_paths {
-                for path in Self::expand_input_pattern(current_dir, pattern)? {
-                    if path.is_file() {
-                        files.insert(path);
-                    }
-                }
-            }
-        }
-
-        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-        file_list.sort();
+        let file_list: Vec<_> = snapshot
+            .project_files()
+            .map(|(path, _)| path.clone())
+            .collect();
 
         let mut refs: Vec<VariableReference> = Vec::new();
 
-        // Project files: scan token candidates and expand scroll/template spells.
+        // Project files: scan token candidates and expand named scrolls.
         for file_path in &file_list {
-            let content = fs::read_to_string(file_path)?;
-            let line_index = LineIndex::new(&content);
+            let view = snapshot.files[file_path]
+                .view
+                .as_ref()
+                .map_err(|message| GrimoireCssError::InvalidInput(message.clone()))?;
 
-            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-            parser.collect_candidates_all(&content, &mut candidates)?;
-
-            for (token, (byte_offset, byte_len)) in candidates {
-                let parsed = Spell::new(
+            for item in view.occurrences() {
+                let token = item.token.to_owned();
+                let (byte_offset, byte_len) = item.byte_span;
+                let parsed = Spell::new_with_names(
                     &token,
                     &config_fs.shared_spells,
                     &config_fs.scrolls,
+                    &config_fs.names,
                     (byte_offset, byte_len),
                     None,
                 );
@@ -1502,7 +1805,10 @@ impl Analyzer {
                     _ => continue,
                 };
 
-                let (line, column) = line_index.line_col(byte_offset);
+                let (line, column) = (
+                    item.range.start.line as usize + 1,
+                    item.range.start.byte_column as usize + 1,
+                );
                 let occurrence = TokenOccurrence {
                     token: token.clone(),
                     file: Self::to_rel(current_dir, file_path),
@@ -1512,16 +1818,13 @@ impl Analyzer {
                     column,
                 };
 
-                let expanded: Vec<&str> = if let Some(scroll_spells) = &spell.scroll_spells {
-                    scroll_spells.iter().map(|s| s.raw_spell.as_str()).collect()
-                } else {
-                    vec![spell.raw_spell.as_str()]
-                };
+                let expanded = spell.expanded_spellings();
 
                 for raw_spell in expanded {
+                    let raw_spell = raw_spell?;
                     let mut reads = Vec::new();
                     let mut writes = Vec::new();
-                    Self::extract_css_variable_usage(raw_spell, &mut reads, &mut writes);
+                    Self::extract_css_variable_usage(&raw_spell, &mut reads, &mut writes);
 
                     if reads.iter().any(|v| v == &variable) {
                         refs.push(VariableReference {
@@ -1724,7 +2027,8 @@ impl Analyzer {
             .variables
             .unwrap_or_default()
             .into_iter()
-            .map(|(name, value)| GrimoireVariableDefinition { name, value })
+            .map(|(name, value)| GrimoireVariableDefinition::config(name, value))
+            .chain(GrimoireVariableDefinition::css(&config_fs.css_tokens))
             .collect::<Vec<_>>();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -1734,38 +2038,40 @@ impl Analyzer {
         current_dir: &Path,
         variable: &str,
     ) -> Result<Vec<GrimoireVariableReference>, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let parser = Parser::new();
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::refs_grimoire_variable_snapshot(&snapshot, variable)
+    }
 
-        let mut files = HashSet::<PathBuf>::new();
-        for project in &config_fs.projects {
-            for pattern in &project.input_paths {
-                for path in Self::expand_input_pattern(current_dir, pattern)? {
-                    if path.is_file() {
-                        files.insert(path);
-                    }
-                }
-            }
-        }
+    pub fn refs_grimoire_variable_snapshot(
+        snapshot: &AnalysisSnapshot,
+        variable: &str,
+    ) -> Result<Vec<GrimoireVariableReference>, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
 
-        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-        file_list.sort();
+        let file_list: Vec<_> = snapshot
+            .project_files()
+            .map(|(path, _)| path.clone())
+            .collect();
 
         let needle = format!("${variable}");
         let mut refs: Vec<GrimoireVariableReference> = Vec::new();
 
         for file_path in &file_list {
-            let content = fs::read_to_string(file_path)?;
-            let line_index = LineIndex::new(&content);
+            let view = snapshot.files[file_path]
+                .view
+                .as_ref()
+                .map_err(|message| GrimoireCssError::InvalidInput(message.clone()))?;
 
-            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-            parser.collect_candidates_all(&content, &mut candidates)?;
-
-            for (token, (byte_offset, byte_len)) in candidates {
-                let parsed = Spell::new(
+            for item in view.occurrences() {
+                let token = item.token.to_owned();
+                let (byte_offset, byte_len) = item.byte_span;
+                let parsed = Spell::new_with_names(
                     &token,
                     &config_fs.shared_spells,
                     &config_fs.scrolls,
+                    &config_fs.names,
                     (byte_offset, byte_len),
                     None,
                 );
@@ -1775,7 +2081,10 @@ impl Analyzer {
                     _ => continue,
                 };
 
-                let (line, column) = line_index.line_col(byte_offset);
+                let (line, column) = (
+                    item.range.start.line as usize + 1,
+                    item.range.start.byte_column as usize + 1,
+                );
                 let occurrence = TokenOccurrence {
                     token: token.clone(),
                     file: Self::to_rel(current_dir, file_path),
@@ -1785,13 +2094,10 @@ impl Analyzer {
                     column,
                 };
 
-                let expanded: Vec<&str> = if let Some(scroll_spells) = &spell.scroll_spells {
-                    scroll_spells.iter().map(|s| s.raw_spell.as_str()).collect()
-                } else {
-                    vec![spell.raw_spell.as_str()]
-                };
+                let expanded = spell.expanded_spellings();
 
                 for raw_spell in expanded {
+                    let raw_spell = raw_spell?;
                     if raw_spell.contains(&needle) {
                         refs.push(GrimoireVariableReference {
                             variable: variable.to_string(),
@@ -1968,25 +2274,36 @@ impl Analyzer {
     }
 
     pub fn lint(current_dir: &Path) -> Result<LintResult, GrimoireCssError> {
-        let config_fs = Self::load_config(current_dir)?;
-        let index = Self::index(current_dir, 200)?;
+        let mut session = AnalysisSession::one_shot(current_dir)?;
+        let snapshot = session.snapshot(&crate::Cancellation::default())?;
+        Self::lint_snapshot(&snapshot)
+    }
+
+    pub fn lint_snapshot(snapshot: &AnalysisSnapshot) -> Result<LintResult, GrimoireCssError> {
+        let current_dir = snapshot.root.as_path();
+        let config_fs = snapshot.config.as_ref();
+        let index = Self::index_snapshot(snapshot, 200)?;
         let _config_path = Filesystem::get_config_path(current_dir)?;
 
         let mut errors: Vec<LintMessage> = Vec::new();
         let mut warnings: Vec<LintMessage> = Vec::new();
         let notes: Vec<LintMessage> = Vec::new();
 
-        if !index.errors.is_empty() {
-            let occurrence = index.errors.first().and_then(|e| {
-                // Best-effort: map byte offset to (line, column) for click-to-open.
-                let abs = current_dir.join(&e.file);
-                let content = fs::read_to_string(&abs).ok()?;
-                let (line, column) = line_col_from_byte_offset(&content, e.byte_offset);
+        if let Some(first) = index.errors.first() {
+            let path = current_dir.join(&first.file);
+            let occurrence = snapshot.document(&path).ok().flatten().and_then(|view| {
+                let item = view
+                    .occurrences()
+                    .find(|item| item.byte_span == (first.byte_offset, first.byte_len))?;
+                let (line, column) = (
+                    item.range.start.line as usize + 1,
+                    item.range.start.byte_column as usize + 1,
+                );
                 Some(TokenOccurrence {
-                    token: "parse_error".to_string(),
-                    file: e.file.clone(),
-                    byte_offset: e.byte_offset,
-                    byte_len: e.byte_len,
+                    token: item.token.to_string(),
+                    file: first.file.clone(),
+                    byte_offset: first.byte_offset,
+                    byte_len: first.byte_len,
                     line,
                     column,
                 })
@@ -1996,8 +2313,10 @@ impl Analyzer {
                 level: "error".to_string(),
                 code: "parse_error".to_string(),
                 message: format!(
-                    "Encountered {} parse/compile errors while scanning project files",
-                    index.errors.len()
+                    "Encountered {} errors while indexing project files. First error in {}. {}",
+                    index.errors.len(),
+                    first.file,
+                    first.message
                 ),
                 occurrence,
             });
@@ -2029,39 +2348,162 @@ impl Analyzer {
             }
         }
 
+        // Static checks of one token, the same for the CLI, LSP and MCP. Each
+        // distinct token is checked once. The build reports the same texts; what needs the
+        // context of a file (conflicts, class placement, split values, stylesheet links) is
+        // reported by `build --dry-run` only.
+        struct TokenFindings {
+            /// What `Spell::advisory` says: the code and the text of a build warning.
+            warning: Option<(&'static str, String)>,
+            /// What stops the build and needs no substituted value.
+            errors: Vec<(&'static str, String)>,
+        }
+        let declared = crate::core::variable_reference::Declared {
+            variables: config_fs.variables.as_deref().unwrap_or_default(),
+            css: &config_fs.css_tokens,
+        };
+        let check = |token: &str, span: (usize, usize)| {
+            let warning = Spell::advisory(token, &config_fs.scrolls, &config_fs.names)
+                .map(|advisory| (advisory.code, advisory.message));
+            let mut errors = Vec::new();
+            let parsed = Spell::new_with_names(
+                token,
+                &config_fs.shared_spells,
+                &config_fs.scrolls,
+                &config_fs.names,
+                span,
+                None,
+            );
+            // The same order as in the build: the form of the token, then its values.
+            let warning = warning.or_else(|| {
+                let spell = parsed.as_ref().ok()?.as_ref()?;
+                Some((INVALID_VALUE, spell_value_warning(spell, declared)?))
+            });
+            // The token mode: a warning after the other warnings, or an error.
+            let token = parsed
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|spell| token_finding(spell, &config_fs.tokens, declared));
+            let token_error = (config_fs.tokens.level == crate::core::TokenLevel::Error)
+                .then(|| token.clone())
+                .flatten();
+            let warning = warning.or(token.filter(|_| token_error.is_none()));
+            if let Ok(Some(spell)) = parsed {
+                let leaves = spell
+                    .scroll_spells
+                    .as_deref()
+                    .unwrap_or(std::slice::from_ref(&spell));
+                let variable = leaves.iter().find_map(|leaf| {
+                    let value = Spell::spaces(leaf.component_target());
+                    let custom_property = leaf.component().starts_with("--");
+                    let issue = variable_issue(&value, declared, custom_property)?;
+                    let (message, help) = variable_issue_text(&issue, declared);
+                    Some((issue.code(), format!("{message} {help}")))
+                });
+                // A value with `$` is checked by the build after substitution.
+                let length = leaves.iter().find_map(|leaf| {
+                    let value = Spell::spaces(leaf.component_target());
+                    if value.contains('$') {
+                        return None;
+                    }
+                    let property = crate::core::component::get_css_property(leaf.component())
+                        .unwrap_or(leaf.component());
+                    let number = unitless_length(property, &value)?;
+                    let (message, help) = unitless_length_text(property, &value, number);
+                    Some(("unitless_length", format!("{message} {help}")))
+                });
+                errors.extend(variable);
+                errors.extend(length);
+                errors.extend(token_error);
+            }
+            TokenFindings { warning, errors }
+        };
+        let mut checked: HashMap<&str, TokenFindings> = HashMap::new();
+        for (file_path, entry) in snapshot.project_files() {
+            let Ok(view) = entry.as_ref() else {
+                continue;
+            };
+            for item in view.occurrences() {
+                let findings = checked
+                    .entry(item.token)
+                    .or_insert_with(|| check(item.token, item.byte_span));
+                if findings.warning.is_none() && findings.errors.is_empty() {
+                    continue;
+                }
+                let occurrence = TokenOccurrence {
+                    token: item.token.to_string(),
+                    file: Self::to_rel(current_dir, file_path),
+                    byte_offset: item.byte_span.0,
+                    byte_len: item.byte_span.1,
+                    line: item.range.start.line as usize + 1,
+                    column: item.range.start.byte_column as usize + 1,
+                };
+                for (code, message) in &findings.errors {
+                    errors.push(LintMessage {
+                        level: "error".to_string(),
+                        code: code.to_string(),
+                        message: message.clone(),
+                        occurrence: Some(occurrence.clone()),
+                    });
+                }
+                if let Some((code, message)) = &findings.warning {
+                    warnings.push(LintMessage {
+                        level: "warning".to_string(),
+                        code: code.to_string(),
+                        message: message.clone(),
+                        occurrence: Some(occurrence),
+                    });
+                }
+            }
+        }
+
+        // The token mode for the styles of `shared` and `critical`. The build has no
+        // warning for a style of the config, so `lint` is the place that reports the level
+        // `warn` for them.
+        if !config_fs.tokens.is_off() {
+            let shared = config_fs.shared.iter().flatten().map(|item| &item.styles);
+            let critical = config_fs.critical.iter().flatten().map(|item| &item.styles);
+            let mut seen = HashSet::new();
+            for style in shared.chain(critical).flatten().flatten() {
+                if !seen.insert(style.as_str()) {
+                    continue;
+                }
+                let parsed = Spell::new_with_names(
+                    style,
+                    &HashSet::new(),
+                    &config_fs.scrolls,
+                    &config_fs.names,
+                    (0, 0),
+                    None,
+                );
+                let Ok(Some(spell)) = parsed else {
+                    continue;
+                };
+                let Some((code, message)) = token_finding(&spell, &config_fs.tokens, declared)
+                else {
+                    continue;
+                };
+                let error = config_fs.tokens.level == crate::core::TokenLevel::Error;
+                let list = if error { &mut errors } else { &mut warnings };
+                list.push(LintMessage {
+                    level: if error { "error" } else { "warning" }.to_string(),
+                    code: code.to_string(),
+                    message,
+                    occurrence: None,
+                });
+            }
+        }
+
         // Shared styles lint: warn about styles declared in `shared.styles` that are never used
         // in scanned project inputs (these would bloat output CSS).
         if let Some(shared) = &config_fs.shared {
-            let parser = Parser::new();
-            let mut files = HashSet::<PathBuf>::new();
-            for project in &config_fs.projects {
-                for pattern in &project.input_paths {
-                    for path in Self::expand_input_pattern(current_dir, pattern)? {
-                        if path.is_file() {
-                            files.insert(path);
-                        }
-                    }
-                }
-            }
-
-            let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-            file_list.sort();
-
-            let mut used_tokens: HashSet<String> = HashSet::new();
-            for file_path in &file_list {
-                let Ok(content) = fs::read_to_string(file_path) else {
-                    continue;
-                };
-
-                let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-                parser.collect_candidates_all(&content, &mut candidates)?;
-                for (token, _span) in candidates {
-                    if token.is_empty() {
-                        continue;
-                    }
-                    used_tokens.insert(token);
-                }
-            }
+            let used_tokens: HashSet<&str> = snapshot
+                .project_files()
+                .filter_map(|(_, entry)| entry.as_ref().ok())
+                .flat_map(|view| view.occurrences().map(|item| item.token))
+                .filter(|token| !token.is_empty())
+                .collect();
 
             let mut unused_shared: Vec<String> = Vec::new();
             for s in shared {
@@ -2074,10 +2516,11 @@ impl Analyzer {
                     }
 
                     // Only lint Grimoire tokens/spells.
-                    let parsed = Spell::new(
+                    let parsed = Spell::new_with_names(
                         t,
                         &config_fs.shared_spells,
                         &config_fs.scrolls,
+                        &config_fs.names,
                         (0, 0),
                         None,
                     );
@@ -2085,7 +2528,7 @@ impl Analyzer {
                         continue;
                     };
 
-                    if !used_tokens.contains(t) {
+                    if !used_tokens.contains(t.as_str()) {
                         unused_shared.push(t.clone());
                     }
                 }
@@ -2108,8 +2551,8 @@ impl Analyzer {
             }
         }
 
-        // Token lint: variables defined in cssCustomProperties but never referenced.
-        let defined_tokens = Self::defined_css_custom_properties(&config_fs);
+        // Token lint: variables defined in cssVariables but never referenced.
+        let defined_tokens = Self::defined_css_custom_properties(config_fs);
         if !defined_tokens.is_empty() {
             let used_tokens: HashSet<String> = index.css_variables_read.iter().cloned().collect();
 
@@ -2125,7 +2568,7 @@ impl Analyzer {
                     level: "warning".to_string(),
                     code: "unused_token".to_string(),
                     message: format!(
-                        "{} token(s) are defined in cssCustomProperties but never read via var(--token): {}",
+                        "{} token(s) are defined in cssVariables but never read via var(--token): {}",
                         unused_tokens.len(),
                         unused_tokens.join(", ")
                     ),
@@ -2144,20 +2587,37 @@ impl Analyzer {
     fn expand_input_pattern(
         current_dir: &Path,
         pattern: &str,
+        exclude_implicit_inputs: bool,
     ) -> Result<Vec<PathBuf>, GrimoireCssError> {
-        let abs = current_dir.join(pattern);
-
-        if abs.exists() && abs.is_dir() {
-            let mut dir_pattern = glob::Pattern::escape(&abs.to_string_lossy());
-            if !dir_pattern.ends_with('/') {
-                dir_pattern.push('/');
+        let mut paths = Vec::new();
+        for path in resolve_pattern(current_dir, pattern, exclude_implicit_inputs)? {
+            let path: &Path = &path;
+            if path.is_dir() {
+                // The walk joins the root itself; a pattern must not hold its device prefix.
+                let base = if exclude_implicit_inputs {
+                    path.strip_prefix(current_dir).unwrap_or(path)
+                } else {
+                    path
+                };
+                let mut dir_pattern = literal_pattern(base);
+                if !dir_pattern.is_empty() && !dir_pattern.ends_with(std::path::is_separator) {
+                    dir_pattern.push(std::path::MAIN_SEPARATOR);
+                }
+                dir_pattern.push_str("**/*");
+                if exclude_implicit_inputs {
+                    paths.extend(
+                        resolve_pattern(current_dir, &dir_pattern, true)?
+                            .into_iter()
+                            .map(|path| path.to_path_buf()),
+                    );
+                } else {
+                    paths.extend(Self::glob_paths(&dir_pattern)?);
+                }
+            } else {
+                paths.push(path.to_path_buf());
             }
-            dir_pattern.push_str("**/*");
-            return Self::glob_paths(&dir_pattern);
         }
-
-        // ConfigFs already expanded globs; resolved filenames must remain literal.
-        Ok(vec![abs])
+        Ok(paths)
     }
 
     fn glob_paths(pattern: &str) -> Result<Vec<PathBuf>, GrimoireCssError> {
@@ -2263,13 +2723,14 @@ impl Analyzer {
         reads: &mut Vec<String>,
         writes: &mut Vec<String>,
     ) {
-        // Writes: spell of the form "--token=value".
+        // Writes: spell of the form "--token:value".
         if let Some(name) = Self::extract_css_variable_write(raw_spell) {
             writes.push(name);
         }
 
-        // Reads: occurrences of "var(--token".
-        let bytes = raw_spell.as_bytes();
+        // Reads: occurrences of "var(--token". `--my|_name` is `--my_name`.
+        let decoded = raw_spell.replace("|_", "_");
+        let bytes = decoded.as_bytes();
         let mut i = 0;
         while i + 6 < bytes.len() {
             // "var(--" is 6 bytes.
@@ -2305,15 +2766,15 @@ impl Analyzer {
     }
 
     fn extract_css_variable_write(raw_spell: &str) -> Option<String> {
-        // Fast path: starts with "--" and contains '='.
+        // Fast path: starts with "--" and contains ':'.
         if !raw_spell.starts_with("--") {
             return None;
         }
-        let eq = raw_spell.find('=')?;
-        if eq <= 2 {
+        let colon = raw_spell.find(':')?;
+        if colon <= 2 {
             return None;
         }
-        let name = &raw_spell[..eq];
+        let name = raw_spell[..colon].replace("|_", "_");
         if name.as_bytes().iter().all(|c| {
             (*c >= b'a' && *c <= b'z')
                 || (*c >= b'A' && *c <= b'Z')
@@ -2321,38 +2782,23 @@ impl Analyzer {
                 || *c == b'-'
                 || *c == b'_'
         }) {
-            Some(name.to_string())
+            Some(name)
         } else {
             None
         }
     }
 }
 
-fn line_col_from_byte_offset(content: &str, byte_offset: usize) -> (usize, usize) {
-    let mut i = byte_offset.min(content.len());
-    while i > 0 && !content.is_char_boundary(i) {
-        i -= 1;
-    }
-
-    let prefix = &content[..i];
-    let line = prefix.bytes().filter(|b| *b == b'\n').count();
-
-    let last_nl = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
-    let col = prefix[last_nl..].chars().count();
-
-    (line, col)
-}
-
-fn intersect_sorted(a: &[String], b: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+fn intersect_sorted<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
     let mut i = 0usize;
     let mut j = 0usize;
     while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
+        match a[i].cmp(b[j]) {
             std::cmp::Ordering::Less => i += 1,
             std::cmp::Ordering::Greater => j += 1,
             std::cmp::Ordering::Equal => {
-                out.push(a[i].clone());
+                out.push(a[i]);
                 i += 1;
                 j += 1;
             }
@@ -2361,7 +2807,7 @@ fn intersect_sorted(a: &[String], b: &[String]) -> Vec<String> {
     out
 }
 
-fn is_subset(needles: &[String], haystack_sorted: &[String]) -> bool {
+fn is_subset<T: Ord>(needles: &[T], haystack_sorted: &[T]) -> bool {
     // both sorted
     let mut i = 0usize;
     let mut j = 0usize;

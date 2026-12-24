@@ -158,7 +158,7 @@ export class DetailsViewProvider implements vscode.WebviewViewProvider {
         : '';
 
     const groupBlock = details.group
-      ? `<div class="kv"><span class="k">Group</span><span class="v">${escapeHtml(details.group)}</span></div>`
+      ? `<div class="kv"><span class="kv-key">Group</span><span class="kv-value">${escapeHtml(details.group)}</span></div>`
       : '';
 
     const sourceUri = details.source_path
@@ -181,17 +181,17 @@ export class DetailsViewProvider implements vscode.WebviewViewProvider {
         : '';
 
     const usageBlock = details.usage
-      ? `<div class="kv kv-copy"><span class="k">Usage</span><span class="v-mono " id="usageValue">${escapeHtml(
+      ? `<div class="kv kv-copy"><span class="kv-key">Usage</span><span class="v-mono " id="usageValue">${escapeHtml(
           details.usage
         )}</span><a href="#" class="action-sm" data-action="copyUsage" data-copy="${escapeHtml(
           details.usage
         )}">Copy</a></div>`
       : '';
     const exampleBlock = details.example
-      ? `<div class="kv"><span class="k">Example</span><span class="v-mono ">${escapeHtml(details.example)}</span></div>`
+      ? `<div class="kv"><span class="kv-key">Example</span><span class="v-mono ">${escapeHtml(details.example)}</span></div>`
       : '';
     const animationKindBlock = details.animation_kind
-      ? `<div class="kv"><span class="k">Kind</span><span class="v">${escapeHtml(details.animation_kind)}</span></div>`
+      ? `<div class="kv"><span class="kv-key">Kind</span><span class="kv-value">${escapeHtml(details.animation_kind)}</span></div>`
       : '';
 
     const previewCss = details.css ? escapeStyleTagContents(details.css) : '';
@@ -207,7 +207,7 @@ export class DetailsViewProvider implements vscode.WebviewViewProvider {
 
     const primaryBlock =
       kind === 'var'
-        ? `<div class="kv"><span class="k">Value</span><span class="v">${escapeHtml(details.value ?? '')}</span></div>`
+        ? `<div class="kv"><span class="kv-key">Value</span><span class="kv-value">${escapeHtml(details.value ?? '')}</span></div>`
         : kind === 'function'
           ? `${groupBlock}${usageBlock}${exampleBlock || ''}`
           : kind === 'animation'
@@ -224,10 +224,10 @@ export class DetailsViewProvider implements vscode.WebviewViewProvider {
         : '';
 
     const statsSection = `
-<div class="stats margin-bottom=10px">
-  <div><span class="k">Usages (project)</span> <span class="v">${details.usage_count.project}</span></div>
-  <div><span class="k">Usages (config)</span> <span class="v">${details.usage_count.config}</span></div>
-  <div><span class="k">Total</span> <span class="v">${details.usage_count.total}</span></div>
+<div class="stats margin-bottom:10px">
+  <div><span class="kv-key">Usages (project)</span> <span class="kv-value">${details.usage_count.project}</span></div>
+  <div><span class="kv-key">Usages (config)</span> <span class="kv-value">${details.usage_count.config}</span></div>
+  <div><span class="kv-key">Total</span> <span class="kv-value">${details.usage_count.total}</span></div>
 </div>`;
 
     const showDefs = details.definitions.length > 0 || details.definition_conflict;
@@ -447,18 +447,20 @@ function escapeStyleTagContents(s: string): string {
   return String(s).replace(/<\s*\/\s*style/gi, '<\\/style');
 }
 
-let shikiHighlighterPromise: Promise<unknown> | undefined;
+let shikiHighlighterPromise: Promise<shiki.Highlighter> | undefined;
 
 async function highlightCssWithShiki(
   text: string,
   mode: 'light' | 'dark'
 ): Promise<string | undefined> {
   try {
-    const highlighter = await getShikiHighlighter();
-    if (!highlighter) return undefined;
+    shikiHighlighterPromise ??= shiki.createHighlighter({
+      themes: ['github-dark', 'github-light'],
+      langs: ['css'],
+    });
+    const highlighter = await shikiHighlighterPromise;
     const theme = mode === 'light' ? 'github-light' : 'github-dark';
-    if (!hasCodeToHtml(highlighter)) return undefined;
-    const raw = String(highlighter.codeToHtml(text, { lang: 'css', theme }));
+    const raw = highlighter.codeToHtml(text, { lang: 'css', theme });
     // Shiki may insert large whitespace nodes between line spans; with `white-space: pre` this can
     // create apparent extra blank lines / artefacts. Collapse whitespace between line wrappers.
     return raw.replace(
@@ -468,40 +470,6 @@ async function highlightCssWithShiki(
   } catch {
     return undefined;
   }
-}
-
-async function getShikiHighlighter(): Promise<unknown | undefined> {
-  if (!shikiHighlighterPromise) {
-    shikiHighlighterPromise = (async () => {
-      const shikiModule: unknown = shiki;
-
-      if (hasCreateHighlighter(shikiModule)) {
-        return await shikiModule.createHighlighter({
-          themes: ['github-dark', 'github-light'],
-          langs: ['css'],
-        });
-      }
-
-      if (hasGetHighlighter(shikiModule)) {
-        try {
-          return await shikiModule.getHighlighter({
-            themes: ['github-dark', 'github-light'],
-            langs: ['css'],
-          });
-        } catch {
-          // Older API: single theme argument.
-          return await shikiModule.getHighlighter({
-            theme: 'github-dark',
-            langs: ['css'],
-          });
-        }
-      }
-
-      return undefined;
-    })();
-  }
-
-  return shikiHighlighterPromise;
 }
 
 function getStringProp(obj: unknown, key: string): string | undefined {
@@ -514,25 +482,6 @@ function getNumberProp(obj: unknown, key: string): number | undefined {
   if (!obj || typeof obj !== 'object') return undefined;
   const v = (obj as Record<string, unknown>)[key];
   return typeof v === 'number' ? v : undefined;
-}
-
-function hasCreateHighlighter(
-  v: unknown
-): v is { createHighlighter(opts: unknown): Promise<unknown> } {
-  if (!v || typeof v !== 'object') return false;
-  return typeof (v as Record<string, unknown>).createHighlighter === 'function';
-}
-
-function hasGetHighlighter(v: unknown): v is { getHighlighter(opts: unknown): Promise<unknown> } {
-  if (!v || typeof v !== 'object') return false;
-  return typeof (v as Record<string, unknown>).getHighlighter === 'function';
-}
-
-function hasCodeToHtml(v: unknown): v is {
-  codeToHtml(code: string, opts: { lang: string; theme: string }): unknown;
-} {
-  if (!v || typeof v !== 'object') return false;
-  return typeof (v as Record<string, unknown>).codeToHtml === 'function';
 }
 
 function pathTail(uri: string): string {

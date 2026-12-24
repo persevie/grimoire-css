@@ -1,146 +1,77 @@
 # Grimoire CSS Toolkit
 
-<div align="center">
-<img height="128" alt="Grimoire CSS logo" src="https://raw.githubusercontent.com/persevie/grimoire-css/refs/heads/main/extensions/vscode/resources/marketplace-icon.png">
-</div>
-
-VS Code toolkit for **Grimoire CSS** projects.
-
-Navigate Scrolls/Variables/Functions/Animations, jump to definitions and references, see lint/DRY insights, and use a structured Config view — all powered by the Grimoire CSS Analyzer + LSP.
-
-> This extension activates automatically when your workspace contains `grimoire/config/grimoire.config.json`.
-
-![Demo](https://raw.githubusercontent.com/persevie/grimoire-css/refs/heads/main/extensions/resources/overview.webp)
-
-![DRY and navigation overview](https://raw.githubusercontent.com/persevie/grimoire-css/refs/heads/main/extensions/resources/dry_navigation.webp)
-
----
-
-## Why this exists
-
-Grimoire CSS encodes styles as **spells**, **variables** (`$name`), reusable **scrolls**, built-in **functions**, and (optionally) **custom animations**.
-This extension makes that ecosystem feel “native” in VS Code with feature-focused views and workflows:
-
-- **Editor intelligence**: semantic highlights + hover summary for spells/scrolls/variables.
-- **Navigation**: Go to Definition / Find References for Scrolls, Variables, Functions, and Animations.
-- **Explorer views**: browse Scrolls/Vars/Functions/Animations discovered from config + `grimoire/animations/*.css`.
-- **Details panel** (the “single place”): definition location, reference counts, copy-to-clipboard, and compiled CSS previews.
-- **Diagnostics & insights**: run lint + DRY checks and jump to problems directly from results.
-- **Refactor (DRY)**: extract repeated spells into a new Scroll definition.
-  - Writes the new Scroll into `grimoire.config.json`
-  - Auto-refreshes views after applying edits
-- **Config visibility**: a structured “Config summary” view (what the engine actually sees):
-  - Projects (inputs → outputs)
-  - External scroll/variable files
-  - Shared spells and other always-output entities
-  - Custom animations and CSS custom properties
-- **Always up to date**: views refresh automatically as you edit files (debounced watchers).
-
-You can also trigger the same workflow explicitly via:
-
-- `GrimoireCSS: Show Details...` (extension command)
-- or LSP-provided code actions (lightbulb / context menu)
-
----
+Toolkit 2.0.0 previews generated CSS, finds references and reports problems
+in Grimoire CSS projects. It uses the language server to analyze unsaved
+editor changes as well as files on disk.
 
 ## Quick start
 
-1. Ensure your repo has a config:
-   - `grimoire/config/grimoire.config.json`
+1. Open a workspace containing `grimoire/config/grimoire.config.json`.
+   To set up a new project, install the v2 CLI and run `grimoire_css init --auto`
+   from the project root.
+2. Open **GrimoireCSS** in the activity bar. Run **GrimoireCSS: Refresh**,
+   then **GrimoireCSS: Check (Lint + DRY)**.
+3. Place the cursor on a spell such as `{:hover}color:navy`. Run
+   **GrimoireCSS: Explain Token...** to preview its CSS.
 
-2. Open the **Grimoire CSS** activity bar.
+The language server must report a stable 2.x engine and parser API 2.
+The extension stops incompatible servers and reports how to select a compatible
+binary. For v1 projects, follow the [migration guide](https://github.com/persevie/grimoire-css/blob/main/MIGRATION.md)
+before building.
 
-3. Run:
-   - **GrimoireCSS: Refresh**
-   - **GrimoireCSS: Check (Lint + DRY)**
+## Language server
 
-After that, the extension keeps itself up to date:
+By default, the extension can download a released language server from
+GitHub to VS Code global storage. It uses the download only when its SHA-256
+digest matches the one that GitHub reports for the release asset. To use your
+own binary, build it from the
+engine repository with Rust 1.100.1.
 
-- It watches your config, `grimoire/**`, and your project input paths.
-- It automatically runs refresh / check when relevant files change (debounced).
-- The sidebar views and status counts update automatically.
+```sh
+cargo build --locked --release --features lsp --bin grimoire_css_lsp
+```
 
----
+Set `grimoireCss.lsp.path` to the absolute path of the executable in
+`target/release`, then run **GrimoireCSS: Restart LSP**. On Windows the
+filename ends in `.exe`. An explicit path takes precedence over discovery.
 
 ## Commands
 
-Open the Command Palette and type “GrimoireCSS:”.
+Open the Command Palette and search for `GrimoireCSS:`.
 
-- **GrimoireCSS: Refresh** — refresh Explorer/Details/Config data
-- **GrimoireCSS: Check (Lint + DRY)** — run lint + DRY
-- **GrimoireCSS: Show Details...** — open Details for the spell/scroll/variable under cursor
-- **GrimoireCSS: Explain Token...** — compile a spell/scroll into CSS preview
-- **GrimoireCSS: Find Refs...** — find references for scroll / variable / spell
-- **GrimoireCSS: Stats...** — stats summary (spells/scrolls/vars)
-- **GrimoireCSS: Open Config** — open `grimoire/config/grimoire.config.json`
-- **GrimoireCSS: Restart LSP** — restart the LSP process
-- **GrimoireCSS: Toggle Editor Highlights**
+| Command | Action |
+| --- | --- |
+| GrimoireCSS: Refresh | Refresh the Explorer, Details and Config views. |
+| GrimoireCSS: Check (Lint + DRY) | Find diagnostics and groups of repeated spells. |
+| GrimoireCSS: Create Scroll from DRY Candidate | Extract repeated spells into a named scroll in the project configuration. |
+| GrimoireCSS: Show Details... | Inspect a definition, references and CSS previews. |
+| GrimoireCSS: Explain Token... | Preview the CSS for a spell or scroll. |
+| GrimoireCSS: Find Refs... | Find uses of a spell, variable or scroll. |
+| GrimoireCSS: Stats... | Inspect usage counts. |
+| GrimoireCSS: Open Config | Open the project configuration. |
+| GrimoireCSS: Open Settings | Open Toolkit settings. |
+| GrimoireCSS: Restart LSP | Restart the language server. |
+| GrimoireCSS: Toggle Editor Highlights | Turn highlights on or off. |
+| GrimoireCSS: Build | Compile the project in the integrated terminal. |
+| GrimoireCSS: Init | Initialize the project in the integrated terminal. |
 
-### Tools (CLI)
-
-These run the Grimoire CSS CLI in an integrated terminal:
-
-- **GrimoireCSS: Build**
-- **GrimoireCSS: Init**
-- **GrimoireCSS: Shorten**
-
-Requirement: `grimoire_css` must be available in your integrated terminal `PATH`.
-
----
+**Build** and **Init** require `grimoire_css` version 2 on the integrated
+terminal’s PATH. If either fails, run `grimoire_css --version` in that terminal.
+The language server executable alone cannot run CLI commands.
 
 ## Settings
 
-### LSP
+- `grimoireCss.lsp.path` selects an executable by absolute path.
+- `grimoireCss.lsp.prefer` accepts `auto`, `local` or `downloaded`.
+- `grimoireCss.lsp.autoDownload` permits downloads from GitHub. Disable it
+  when you manage the server locally.
+- `grimoireCss.editorHighlights.enable`, `grimoireCss.editorHighlights.color`,
+  `grimoireCss.editorHighlights.style` and `grimoireCss.editorHighlights.overviewRuler`
+  control the appearance of tokens in the editor.
+- `grimoireCss.trace` accepts `off`, `messages` or `verbose`.
+- `grimoireCss.timeouts.executeCommandMs` limits how long the extension waits
+  for a workspace command. The default is 15,000 ms.
 
-- `GrimoireCSS.lsp.path`: absolute path to `grimoire_css_lsp` (optional)
-- `GrimoireCSS.lsp.prefer`: `auto` / `local` / `downloaded`
-- `GrimoireCSS.lsp.autoDownload`: allow downloading released LSP into global storage
-
-### Editor highlights
-
-- `GrimoireCSS.editorHighlights.enable`
-- `GrimoireCSS.editorHighlights.color`
-- `GrimoireCSS.editorHighlights.style`
-- `GrimoireCSS.editorHighlights.overviewRuler`
-
-### Diagnostics / logs
-
-- `GrimoireCSS.trace`: `off` / `messages` / `verbose`
-- `GrimoireCSS.timeouts.executeCommandMs`
-
----
-
-## Troubleshooting
-
-### The sidebar is empty
-
-Check:
-
-- your workspace contains `grimoire/config/grimoire.config.json`
-- run **GrimoireCSS: Refresh**
-
-### Build/Init/Shorten commands do nothing
-
-These commands run the CLI in a terminal. Check:
-
-- `grimoire_css` is installed and in terminal `PATH`
-- the integrated terminal uses the same shell environment you expect
-
-### LSP doesn’t start
-
-- Set `GrimoireCSS.lsp.path` to a known-good `grimoire_css_lsp`
-- Or keep `GrimoireCSS.lsp.prefer=auto` and enable `GrimoireCSS.lsp.autoDownload`
-
----
-
-## Privacy & Security
-
-- No scripts are executed from your workspace.
-- If `GrimoireCSS.lsp.autoDownload=true`, the extension may download a released LSP binary from GitHub into VS Code global storage.
-
----
-
-## Links
-
-- Repository: <https://github.com/persevie/grimoire-css>
-- Issues: <https://github.com/persevie/grimoire-css/issues>
+If the sidebar stays empty, check the workspace root and configuration,
+then run **GrimoireCSS: Refresh**. For persistent issues, include the engine
+and extension versions in a [bug report](https://github.com/persevie/grimoire-css/issues).

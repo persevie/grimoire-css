@@ -18,36 +18,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: default
+          - name: linux
             os: ubuntu-latest
-            flags: ''
-          - name: minimal
-            os: ubuntu-latest
-            flags: --no-default-features
-          - name: mcp
-            os: ubuntu-latest
-            flags: --features mcp
-          - name: all-linux
-            os: ubuntu-latest
-            flags: --all-features
-          - name: all-macos
+          - name: macos
             os: macos-latest
-            flags: --all-features
-          - name: all-windows
+          - name: windows
             os: windows-latest
-            flags: --all-features
+    env:
+      # Several feature sets share one target directory.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: 1.93.0
-          components: clippy,rustfmt
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.100.1
 
       - name: Print Rust toolchain versions
         run: |
@@ -56,7 +46,7 @@ jobs:
           cargo --version
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
@@ -64,7 +54,7 @@ jobs:
             ${{ runner.os }}-cargo-registry-
 
       - name: Cache cargo index
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -72,7 +62,7 @@ jobs:
             ${{ runner.os }}-cargo-git-
 
       - name: Cache cargo build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ runner.os }}-${{ matrix.name }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
@@ -80,25 +70,122 @@ jobs:
             ${{ runner.os }}-${{ matrix.name }}-cargo-build-
 
       - name: Check formatting with rustfmt
+        if: matrix.name == 'linux'
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --locked --all-targets ${{ matrix.flags }} -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      - name: Run clippy on the other feature sets
+        if: matrix.name == 'linux'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked --all-targets --features mcp -- -D warnings
+
+      # Every feature except heap-profile, which only slows each run of the binary.
       - name: Run tests
-        run: cargo test --locked ${{ matrix.flags }}
+        run: cargo test --locked --no-fail-fast --features mcp,lsp
+
+      - name: Run tests without the default features
+        if: matrix.name == 'linux'
+        run: cargo test --locked --no-fail-fast --no-default-features
+
+      - name: Exercise the standalone Rust host
+        if: matrix.name == 'linux'
+        run: |
+          manifest=examples/embedded-engine/Cargo.toml
+          cargo run --locked --manifest-path "$manifest" --target-dir target
+          cargo run --locked --manifest-path "$manifest" --target-dir target --features analyzer
+          cargo test --locked --manifest-path "$manifest" --target-dir target --test settings_recovery
 
       - name: Test documentation generator
-        if: matrix.name == 'default'
+        if: matrix.name == 'linux'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+  npm_packages:
+    name: npm packages / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Build the engine binary
+        run: cargo build --locked --bin grimoire_css
+
+      # The oldest Node.js of the packages' engines field, then the current LTS.
+      - name: Set up Node.js 20.19
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20.19"
+
+      - name: Test the npm packages on Node.js 20.19
+        working-directory: npm
+        env:
+          GRIMOIRE_CSS_BIN: ../target/debug/grimoire_css${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Test the npm packages on Node.js 24
+        working-directory: npm
+        env:
+          GRIMOIRE_CSS_BIN: ../target/debug/grimoire_css${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: npm test
+
+  crate_publishable:
+    name: Crate can be published to crates.io
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Check the version and the package
+        run: ./scripts/check_crate_publishable.sh
 
   quality_result:
     name: PR / Lint and test
-    needs: lint_and_test
+    needs: [lint_and_test, npm_packages, crate_publishable]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require all Rust checks to pass
+      - name: Require quality checks to pass
         env:
           RESULT: ${{ needs.lint_and_test.result }}
-        run: test "$RESULT" = success
+          PUBLISHABLE_RESULT: ${{ needs.crate_publishable.result }}
+          NPM_RESULT: ${{ needs.npm_packages.result }}
+        run: |
+          test "$RESULT" = success || exit 1
+          test "$PUBLISHABLE_RESULT" = success || exit 1
+          test "$NPM_RESULT" = success || exit 1

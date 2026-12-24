@@ -120,10 +120,10 @@ export class ConfigViewProvider implements vscode.WebviewViewProvider {
                 <summary><b>${escapeHtml(p.name)}</b></summary>
 
                 <div class="rows">
-                  <div class="kv"><span class="k">Output</span><span class="v">${out}</span></div>
-                  <div class="kv"><span class="k">Single file</span><span class="v">${single}</span></div>
-                  <div class="kv"><span class="k">Inputs</span>
-                    <span class="v">
+                  <div class="kv"><span class="kv-key">Output</span><span class="kv-value">${out}</span></div>
+                  <div class="kv"><span class="kv-key">Single file</span><span class="kv-value">${single}</span></div>
+                  <div class="kv"><span class="kv-key">Inputs</span>
+                    <span class="kv-value">
                       <ul class="list">${inputs || '<li class="muted">(none)</li>'}</ul>
                     </span>
                   </div>
@@ -190,7 +190,7 @@ export class ConfigViewProvider implements vscode.WebviewViewProvider {
 
     return `
       <h2>Config</h2>
-      <div class="kv"><span class="k">Path</span><span class="v-mono "><a href="#" class="path" data-uri="${escapeHtml(configUri)}">${escapeHtml(s.config_path)}</a></span></div>
+      <div class="kv"><span class="kv-key">Path</span><span class="v-mono "><a href="#" class="path" data-uri="${escapeHtml(configUri)}">${escapeHtml(s.config_path)}</a></span></div>
 
       <h3>Projects</h3>
       ${projects || '<p class="muted">(none)</p>'}

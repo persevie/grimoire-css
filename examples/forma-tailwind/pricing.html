@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Forma — a calm workspace for creative teams. A Tailwind CSS demonstration.">
+    <title>Plans for your next chapter — Forma</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="dist/site.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body class="page">
+    <header data-testid="site-header" class="shell py-5 border-b border-line">
+      <div class="flex items-center justify-between flex-wrap gap-4">
+        <a href="index.html" aria-label="Forma home" class="focusable flex items-center gap-2 text-2xl font-bold tracking-[-0.06em]"><span aria-hidden="true" class="text-brand">✳</span> forma</a>
+        <nav aria-label="Main navigation" class="flex items-center gap-5">
+          <a class="nav-link" href="index.html">Overview</a>
+          <a class="nav-link" href="pricing.html" aria-current="page">Plans</a>
+          <a class="nav-link" href="signup.html">Get started</a>
+        </nav>
+        <button type="button" data-testid="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false" class="secondary min-h-[40px] py-2 px-3"><span aria-hidden="true" data-theme-icon>◐</span><span data-theme-label>Dark</span></button>
+      </div>
+    </header>
+    <main id="main" class="reveal">
+      <section data-testid="page-shell" class="shell section">
+        <div class="flex flex-col gap-6 max-w-[800px] mx-auto text-center">
+          <p class="eyebrow">A space that grows with you</p>
+          <h1 data-testid="page-title" class="title">Small beginnings.<br><em>Room to grow.</em></h1>
+          <p class="text-lg text-muted">Start with an idea. Choose more space when you need it.</p>
+          <div role="group" aria-label="Billing period" class="flex justify-center flex-wrap gap-2">
+            <button type="button" data-period="monthly" aria-pressed="true" class="secondary aria-pressed:bg-brand aria-pressed:text-white">Monthly</button>
+            <button type="button" data-period="annual" aria-pressed="false" class="secondary aria-pressed:bg-brand aria-pressed:text-white">Yearly · save up to 17%</button>
+          </div>
+        </div>
+        <div data-testid="pricing-grid" class="grid grid-cols-1 tablet:grid-cols-3 gap-5 mt-12">
+          <article data-testid="shared-card" class="card bg-surface flex flex-col gap-5 relative">
+            <div class="flex justify-between items-center gap-2">
+              <h2 class="text-xl font-semibold">Solo</h2>
+            </div>
+            <p class="text-sm text-muted">A little space, all your own.</p>
+            <p class="font-serif text-4xl leading-[1.1]">$<span data-price="solo">0</span><span class="font-sans text-sm text-muted"> / month</span></p>
+            <p class="text-xs text-muted" data-billing-note>Free, always</p>
+            <ul class="flex flex-col gap-3 text-sm py-4 border-t border-line">
+              <li><span aria-hidden="true">✓</span> 3 personal boards</li>
+              <li><span aria-hidden="true">✓</span> Notes, links and sketches</li>
+              <li><span aria-hidden="true">✓</span> A quiet place to begin</li>
+            </ul>
+            <a  class="secondary mt-auto" href="signup.html?plan=solo">Create a free space ↗</a>
+          </article>
+          <article data-testid="shared-card" class="card tinted flex flex-col gap-5 relative">
+            <div class="flex justify-between items-center gap-2">
+              <h2 class="text-xl font-semibold">Studio</h2>
+              <span class="badge dark:text-ink">A little more room</span>
+            </div>
+            <p class="text-sm text-muted">For a small team with big ideas.</p>
+            <p class="font-serif text-4xl leading-[1.1]">$<span data-price="studio">18</span><span class="font-sans text-sm text-muted"> / month</span></p>
+            <p class="text-xs text-muted" data-billing-note>Per person · billed monthly</p>
+            <ul class="flex flex-col gap-3 text-sm py-4 border-t border-line">
+              <li><span aria-hidden="true">✓</span> Unlimited shared boards</li>
+              <li><span aria-hidden="true">✓</span> Guest collaborators</li>
+              <li><span aria-hidden="true">✓</span> Project milestones</li>
+            </ul>
+            <a data-testid="primary-action" class="primary mt-auto" href="signup.html?plan=studio">Start your studio ↗</a>
+          </article>
+          <article data-testid="shared-card" class="card bg-surface flex flex-col gap-5 relative">
+            <div class="flex justify-between items-center gap-2">
+              <h2 class="text-xl font-semibold">Collective</h2>
+            </div>
+            <p class="text-sm text-muted">Room for every part of the picture.</p>
+            <p class="font-serif text-4xl leading-[1.1]">$<span data-price="collective">32</span><span class="font-sans text-sm text-muted"> / month</span></p>
+            <p class="text-xs text-muted" data-billing-note>Per person · billed monthly</p>
+            <ul class="flex flex-col gap-3 text-sm py-4 border-t border-line">
+              <li><span aria-hidden="true">✓</span> Everything in Studio</li>
+              <li><span aria-hidden="true">✓</span> Multiple team spaces</li>
+              <li><span aria-hidden="true">✓</span> Shared project library</li>
+            </ul>
+            <a  class="secondary mt-auto" href="signup.html?plan=collective">Bring your team ↗</a>
+          </article>
+        </div>
+        <div data-testid="brand-surface" class="tinted card mt-6 flex justify-between flex-wrap gap-4">
+          <p class="text-sm">Every plan includes light and dark themes, and space to think.</p>
+          <a class="nav-link" href="signup.html">Find your starting point ↗</a>
+        </div>
+      </section>
+      <section class="shell pb-16">
+        <div class="max-w-[800px] mx-auto">
+          <h2 class="font-serif text-3xl mb-6">A few things you might wonder.</h2>
+          <details class="py-5 border-t border-line">
+            <summary class="focusable cursor-pointer font-semibold">Can I start on my own?
+            </summary>
+            <p class="mt-3 text-muted">Yes. Solo is designed for personal projects. Choose Studio when you want to invite collaborators.</p>
+          </details>
+          <details class="py-5 border-t border-line">
+            <summary class="focusable cursor-pointer font-semibold">What happens when my team grows?
+            </summary>
+            <p class="mt-3 text-muted">Choose Collective for multiple team spaces and a shared project library.</p>
+          </details>
+          <details class="py-5 border-t border-line">
+            <summary class="focusable cursor-pointer font-semibold">Is this a live service?
+            </summary>
+            <p class="mt-3 text-muted">Forma is a demonstration built with Tailwind CSS. The form works locally; it creates no account and sends no data.</p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer data-testid="site-footer" class="shell py-8 border-t border-line">
+      <div class="flex justify-between flex-wrap gap-4 text-sm text-muted">
+        <p>forma <span aria-hidden="true">/</span> Space for the work that matters.</p>
+        <p>A fictional product · Built with Tailwind CSS</p>
+      </div>
+    </footer>
+  </body>
+</html>

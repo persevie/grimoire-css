@@ -1,0 +1,44 @@
+/* Only tokens. All component styling is compiled from spells and scrolls. */
+:root {
+  --fluid-start: 360px;
+  --fluid-end: 1280px;
+  --title-min: 42px;
+  --title-max: 76px;
+  --gutter-min: 20px;
+  --gutter-max: 64px;
+  --section-min: 40px;
+  --section-max: 80px;
+  --button-radius: 12px;
+  --card-radius: 20px;
+  --pill-radius: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --text-3xl: 36px;
+  --text-4xl: 48px;
+  --paper: #f6f4ed;
+  --ink: #172e25;
+  --muted: #536158;
+  --surface: #ffffff;
+  --line: #d8dfd7;
+}
+[data-theme="dark"] {
+  --paper: #111c17;
+  --ink: #eef3eb;
+  --muted: #b3c2b8;
+  --surface: #1b2b22;
+  --line: #3c5144;
+}

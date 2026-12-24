@@ -1,53 +1,39 @@
-import type * as vscode from 'vscode';
+import * as vscode from 'vscode';
+import type { DocumentTokenResult } from '../lsp/commands';
+import type { LspManager } from '../lsp/lspManager';
 
-// Best-effort token extraction. Grimoire tokens can include chars like '=', ':', '-', '_', '$'.
-// We stop on whitespace and common quote/angle delimiters.
-const STOP_CHARS = new Set([
-  ' ',
-  '\t',
-  '\r',
-  '\n',
-  '"',
-  "'",
-  '`',
-  '<',
-  '>',
-  '(',
-  ')',
-  '{',
-  '}',
-  '[',
-  ']',
-  ',',
-]);
-
-export function extractTokenAtPosition(
+// Recognition and ranges belong to the admitted core index. The editor only fences replies.
+export async function extractTokenAtPosition(
+  lsp: LspManager,
   document: vscode.TextDocument,
-  position: vscode.Position
-): string | undefined {
-  const line = document.lineAt(position.line).text;
-  if (line.length === 0) return undefined;
-
-  let start = position.character;
-  let end = position.character;
-
-  if (start >= line.length) start = line.length - 1;
-
-  // If cursor is on a stop char, try left.
-  if (STOP_CHARS.has(line[start])) {
-    if (start === 0) return undefined;
-    start -= 1;
-    end = start;
+  position: vscode.Position,
+  cancellation?: vscode.CancellationToken
+): Promise<DocumentTokenResult | undefined> {
+  const version = document.version;
+  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+  if (!folder || document.isClosed || cancellation?.isCancellationRequested) return;
+  try {
+    await lsp.ensureStarted(folder);
+    const result = await lsp.documentToken(
+      folder,
+      {
+        uri: document.uri.toString(),
+        position: { line: position.line, character: position.character },
+        version,
+      },
+      cancellation
+    );
+    if (document.isClosed || document.version !== version || cancellation?.isCancellationRequested)
+      return;
+    return result ?? undefined;
+  } catch (error) {
+    if (
+      error instanceof vscode.CancellationError ||
+      (typeof error === 'object' && error !== null && 'code' in error && error.code === -32800)
+    )
+      return;
+    if (document.isClosed || document.version !== version || cancellation?.isCancellationRequested)
+      return;
+    throw error;
   }
-
-  while (start > 0 && !STOP_CHARS.has(line[start - 1])) start -= 1;
-  while (end < line.length && !STOP_CHARS.has(line[end])) end += 1;
-
-  const token = line.slice(start, end).trim();
-  if (token.length === 0) return undefined;
-
-  // Very light validation: must have at least one non-punctuation char.
-  if (!/[a-zA-Z0-9_$]/.test(token)) return undefined;
-
-  return token;
 }

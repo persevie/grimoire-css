@@ -1,0 +1,13 @@
+{
+  "F02": ".card{padding:8px}.display\\:flex{display:flex}",
+  "F03": ".card{padding:8px}.display\\:flex{display:flex}",
+  "F04": ".card{padding:8px}.display\\:flex{display:flex}",
+  "F05": ".card{padding:8px}.display\\:flex{display:flex}.\\{\\:hover\\}color\\:red:hover{color:red}",
+  "F06": ".card{padding:8px}.display\\:flex{display:flex}",
+  "F07": ".card{padding:8px}.display\\:flex{display:flex}.\\{\\:hover\\}color\\:red:hover{color:red}",
+  "F14": ".font-family\\:Inter\\,sans-serif{font-family:Inter,sans-serif}.height\\:calc\\(100vh_-_var\\(--header\\)\\){height:calc(100vh - var(--header))}",
+  "F25": ".color\\:blue{color:#00f}.color\\:red{color:red}",
+  "F26": ".color\\:blue{color:#00f}.color\\:red{color:red}",
+  "F28": ".background-image\\:url\\(https\\:\\/\\/example\\.test\\/icons\\/\\*\\){background-image:url(https://example.test/icons/*)}.width\\:calc\\(10px\\/\\*\\)\\*\\/_\\+_2px\\){width:12px}",
+  "F34": ".margin\\:0{margin:0}.gap\\:8px{gap:8px}"
+}

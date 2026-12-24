@@ -1,31 +1,18 @@
-//! This module provides functionality for generating CSS based on spells and configuration settings.
-//!
-//! The module includes functions to generate CSS class names, handle media queries, and adapt targets
-//! based on a given configuration. It is designed to work with `Spell` objects and `GrimoireCSSConfig`
-//! to produce the final CSS output, which can include complex rules such as responsive sizing (`mrs` function).
-//!
-//! Key functionalities:
-//!
-//! * **CSS Class Name Generation**: Handles the creation of CSS class names from spell components, including
-//!   escaping special characters and incorporating spell effects.
-//!
-//! * **Media Query Wrapping**: Provides functionality to wrap CSS rules within media queries based on screen sizes.
-//!
-//! * **Grimoire Funtions Handling**: like `mrs`, allowing for flexible and adaptive designs.
-//!
-//! * **Target Adaptation**: Modifies and adapts CSS targets based on predefined variables in the configuration.
-//!
-//! The module also includes internal helper functions to manage specific CSS-related tasks such as
-//! unit stripping, handling of regex patterns, and combining base CSS with media queries.
+//! Escape spell names for selectors, expand configured values and wrap rules in their media queries.
 
-use crate::core::GrimoireCssError;
 use crate::core::animations::ANIMATIONS;
 use crate::core::component::get_css_property;
+use crate::core::css_tokens::{CssTokens, NO_CSS_TOKENS};
 use crate::core::spell::Spell;
+use crate::core::unitless_length::{unitless_length, unitless_length_error};
+use crate::core::variable_reference::{Declared, substitute_variables};
+use crate::core::{GrimoireCssError, source_file::SourceText};
+use std::sync::Arc;
 
 use super::color_functions;
 
-use color_functions::try_handle_color_function;
+use color_functions::resolve_color_functions;
+use once_cell::sync::OnceCell;
 use regex::Regex;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -34,14 +21,51 @@ type GeneratedCSS = (String, (String, String), Option<String>);
 
 type MRSRes = (String, [(String, String); 2]);
 
+/// The two actual ownership forms supplied by memory and filesystem configs.
+/// Lookup borrows CSS; neither form creates a retained text copy.
+pub enum AnimationDefinitions<'a> {
+    Memory(&'a HashMap<String, String>),
+    Captured(&'a HashMap<String, Arc<SourceText>>),
+}
+
+impl<'a> From<&'a HashMap<String, String>> for AnimationDefinitions<'a> {
+    fn from(values: &'a HashMap<String, String>) -> Self {
+        Self::Memory(values)
+    }
+}
+
+impl<'a> From<&'a HashMap<String, Arc<SourceText>>> for AnimationDefinitions<'a> {
+    fn from(values: &'a HashMap<String, Arc<SourceText>>) -> Self {
+        Self::Captured(values)
+    }
+}
+
+impl AnimationDefinitions<'_> {
+    fn get(&self, name: &str) -> Option<&str> {
+        match self {
+            Self::Memory(values) => values.get(name).map(String::as_str),
+            Self::Captured(values) => values.get(name).map(|text| text.as_str()),
+        }
+    }
+}
+
+// Patterns are process constants. Share their compiled programs, but clone into
+// each generator so concurrent builds retain independent regex search scratch.
+static BASE_CSS_REGEX: OnceCell<Regex> = OnceCell::new();
+static MRS_REGEX: OnceCell<Regex> = OnceCell::new();
+static UNIT_REGEX: OnceCell<Regex> = OnceCell::new();
+static ANIMATION_BLOCK_REGEX: OnceCell<Regex> = OnceCell::new();
+
 /// Core CSS generator that transforms spells into valid CSS.
 pub struct CssGenerator<'a> {
     variables: &'a Option<Vec<(String, String)>>,
-    custom_animations: &'a HashMap<String, String>,
-    base_css_regex: Regex,
-    mrs_regex: Regex,
-    unit_regex: Regex,
-    animation_block_regex: Regex,
+    /// The tokens that the project declares in CSS.
+    css_tokens: &'a CssTokens,
+    custom_animations: AnimationDefinitions<'a>,
+    base_css_regex: OnceCell<Regex>,
+    mrs_regex: OnceCell<Regex>,
+    unit_regex: OnceCell<Regex>,
+    animation_block_regex: OnceCell<Regex>,
 }
 
 #[derive(Debug)]
@@ -59,38 +83,20 @@ struct Media {
 impl<'a> CssGenerator<'a> {
     pub fn new(
         variables: &'a Option<Vec<(String, String)>>,
-        custom_animations: &'a HashMap<String, String>,
+        custom_animations: impl Into<AnimationDefinitions<'a>>,
     ) -> Result<Self, GrimoireCssError> {
-        let base_css_regex = Regex::new(r"(\w+)\(([^)]*)\)").map_err(|_| {
-            GrimoireCssError::Regex(regex::Error::Syntax("Invalid regex pattern".to_string()))
-        })?;
-        let mrs_regex = Regex::new(r"[a-zA-Z]+")?;
-        let unit_regex = Regex::new(r"(\d+(\.\d+)?)")?;
-        let animation_block_regex =
-            Regex::new(r"(?m)(\.GRIMOIRE_CSS_ANIMATION\s*\{[^}]*\})").unwrap();
-
         Ok(Self {
             variables,
-            custom_animations,
-            base_css_regex,
-            mrs_regex,
-            unit_regex,
-            animation_block_regex,
+            css_tokens: &NO_CSS_TOKENS,
+            custom_animations: custom_animations.into(),
+            base_css_regex: OnceCell::new(),
+            mrs_regex: OnceCell::new(),
+            unit_regex: OnceCell::new(),
+            animation_block_regex: OnceCell::new(),
         })
     }
 
-    /// Generates CSS based on the given `Spell` and `GrimoireCSSConfig`.
-    ///
-    /// # Arguments
-    ///
-    /// * `spell` - A reference to the `Spell` object containing the spell's details.
-    /// * `config` - A reference to the `GrimoireCSSConfig` object containing CSS configuration.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(Some(String, String))` 0: containing the generated CSS string if the spell's component is recognized; 1: css class name
-    /// * `Ok(None)` if the spell's component is not recognized.
-    /// * `Err(GrimoireCSSError)` if there is an error during CSS generation.
+    /// Attach the original spell span and source to generation errors.
     fn create_compile_error(&self, spell: &Spell, error: GrimoireCssError) -> GrimoireCssError {
         if let GrimoireCssError::InvalidSpellFormat { message, help, .. } = error {
             return GrimoireCssError::InvalidSpellFormat {
@@ -130,7 +136,7 @@ impl<'a> CssGenerator<'a> {
 \
 Fix options:\n\
 - Use a built-in animation name supported by Grimoire CSS\n\
-- Or define a custom animation in config -> custom_animations\n"
+- Or put @keyframes <name> in grimoire/animations/<name>.css\n"
                         .to_string(),
                 ),
                 source_file: spell.source.clone(),
@@ -148,32 +154,65 @@ Fix options:\n\
         }
     }
 
+    /// Sets the tokens that the project declares in CSS.
+    pub(crate) fn with_css_tokens(mut self, css_tokens: &'a CssTokens) -> Self {
+        self.css_tokens = css_tokens;
+        self
+    }
+
+    /// What a `$name` of a spell can read: the config variables and the CSS tokens.
+    pub(crate) fn declared(&self) -> Declared<'a> {
+        Declared {
+            variables: self.variables.as_deref().unwrap_or_default(),
+            css: self.css_tokens,
+        }
+    }
+
     pub fn generate_css(&self, spell: &Spell) -> Result<Option<GeneratedCSS>, GrimoireCssError> {
-        // generate css class name
-        let css_class_name = self
-            .generate_css_class_name(
-                &spell.raw_spell,
-                spell.effects(),
-                spell.focus(),
-                spell.with_template,
-            )
-            .map_err(|e| self.create_compile_error(spell, e))?;
+        self.generate_css_with_selector(spell, None)
+    }
+
+    pub(crate) fn generate_css_with_selector(
+        &self,
+        spell: &Spell,
+        selector: Option<String>,
+    ) -> Result<Option<GeneratedCSS>, GrimoireCssError> {
+        let css_class_name = if let Some(selector) = selector {
+            // A composed selector already has the real invocation class. Retain
+            // authored diagnostics without constructing a discarded leaf class.
+            if spell.raw_spell.contains(' ') || spell.raw_spell.is_empty() {
+                self.escape_css_class_name(&spell.raw_spell)
+                    .map_err(|e| self.create_compile_error(spell, e))?;
+            }
+            self.validate_clause(&spell.raw_spell, spell.clause())
+                .map_err(|e| {
+                    spell.with_clause_reference_note(self.create_compile_error(spell, e))
+                })?;
+            (selector, String::new())
+        } else {
+            self.generate_css_class_name(&spell.raw_spell, spell.clause())
+                .map_err(|e| {
+                    spell.with_clause_reference_note(self.create_compile_error(spell, e))
+                })?
+        };
 
         let component_str = spell.component();
 
         // match component and get css property
+        let custom_property = component_str.replace("|_", "_");
         let css_property: Option<&str> = if component_str.starts_with("--") {
-            // css custom properties support
-            Some(component_str)
+            // css custom properties support; `--my|_name` is `--my_name`
+            Some(&custom_property)
         } else {
-            get_css_property(component_str)
+            // A name that is not in the table is written as it is.
+            Some(get_css_property(component_str).unwrap_or(component_str))
         };
 
         match css_property {
             Some(css_property) => {
                 // adapt target
                 let adapted_target = self
-                    .adapt_targets(spell.component_target(), self.variables)
+                    .adapt_targets(spell.component_target(), component_str.starts_with("--"))
                     .map_err(|e| self.create_compile_error(spell, e))?;
                 // generate base css without any media queries (except for the mrs function)
                 let (base_css, additional_css) = self
@@ -198,29 +237,25 @@ Fix options:\n\
         }
     }
 
-    /// Wraps base CSS with a media query.
-    ///
-    /// # Arguments
-    ///
-    /// * `size_var` - A reference to a string specifying the size variant (e.g., "sm", "md").
-    /// * `base_css` - A reference to the base CSS string.
-    ///
-    /// # Returns
-    ///
-    /// * A `String` containing the base CSS wrapped in the appropriate media query.
+    /// Nest area conditions from left to right, with the first condition outermost.
     pub fn wrap_base_css_with_media_query(&self, area: &str, base_css: &str) -> String {
-        match area {
-            "sm" => self.wrap_size_area("640px", base_css),
-            "md" => self.wrap_size_area("768px", base_css),
-            "lg" => self.wrap_size_area("1024px", base_css),
-            "xl" => self.wrap_size_area("1280px", base_css),
-            "2xl" => self.wrap_size_area("1536px", base_css),
-            _ => format!(
-                "@media {}{{{}}}",
-                area.split('_').collect::<Vec<&str>>().join(" "),
-                base_css
-            ),
-        }
+        // The first part of a chain is the outer rule.
+        crate::core::spell::Spell::area_parts(area)
+            .into_iter()
+            .rev()
+            .fold(base_css.to_string(), |css, part| {
+                if let Some(width) = crate::core::spell::built_in_area_width(part) {
+                    return self.wrap_size_area(width, &css);
+                }
+                // An area that starts with '@' is the text of an at-rule.
+                if part.starts_with('@') {
+                    return format!("{}{{{css}}}", crate::core::spell::Spell::spaces(part));
+                }
+                format!(
+                    "@media {}{{{css}}}",
+                    crate::core::spell::Spell::spaces(part)
+                )
+            })
     }
 
     fn wrap_size_area(&self, area: &str, base_css: &str) -> String {
@@ -230,51 +265,161 @@ Fix options:\n\
     pub fn generate_css_class_name(
         &self,
         raw_spell: &str,
-        effects: &str,
-        raw_spell_focus: &str,
-        with_template: bool,
+        raw_clause: &str,
     ) -> Result<(String, String), GrimoireCssError> {
-        let spell_focus = raw_spell_focus.split('_').collect::<Vec<&str>>().join(" ");
-        let mut escaped_class_name = self.escape_css_class_name(raw_spell)?;
-
-        if with_template {
-            escaped_class_name = format!(".g\\!{escaped_class_name}\\;");
-        } else {
-            escaped_class_name = format!(".{escaped_class_name}");
+        let clause = self.validate_clause(raw_spell, raw_clause)?;
+        let base = format!(".{}", self.escape_css_class_name(raw_spell)?);
+        if clause.is_empty() {
+            return Ok((base.clone(), base));
         }
-
-        let effects_string = Self::generate_effect(effects)?;
-
-        let base_class_name = escaped_class_name.clone();
-
-        if !effects_string.is_empty() {
-            escaped_class_name.push_str(&format!(":{effects_string}"));
-        }
-
-        if !spell_focus.is_empty() {
-            escaped_class_name.push_str(&spell_focus);
-        }
-
-        Ok((escaped_class_name, base_class_name))
+        // Each part of a list gets the class: `{:hover,:focus}` is `.c:hover,.c:focus`.
+        let selector = crate::core::spell::Spell::top_level_parts(&clause)
+            .into_iter()
+            .map(|part| Self::attach_class_to_clause(part, &base))
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok((selector, base))
     }
 
-    /// Escapes special characters in the CSS class name.
-    ///
-    /// # Arguments
-    ///
-    /// * `class_name` - A reference to the class name string to be escaped.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(String)` containing the escaped class name.
-    /// * `Err(GrimoireCSSError)` if the input is invalid.
+    fn validate_clause(
+        &self,
+        raw_spell: &str,
+        raw_clause: &str,
+    ) -> Result<String, GrimoireCssError> {
+        // `{:hover_._x}`: '_' is a space, so the class name after '.' is missing.
+        if let Some(fixed) = Self::clause_without_space_after_dot(raw_clause) {
+            let correct = raw_spell.replacen(raw_clause, &fixed, 1);
+            return Err(GrimoireCssError::CompileError {
+                message: format!(
+                    "The clause '{{{raw_clause}}}' has '._'. '_' is a space, so the class name after '.' is missing."
+                ),
+                span: (0, 0),
+                label: "Error in this spell".to_string(),
+                help: Some(format!(
+                    "Write the class name directly after '.'.\nCorrect: {correct}"
+                )),
+                source_file: None,
+            });
+        }
+        let clause = crate::core::spell::Spell::spaces(raw_clause);
+        // A pseudo-class written without ':' (`{has(...)}`, `{_hover_>_div}`) would be read
+        // as part of the class name or as a descendant type selector and match nothing.
+        if let Some((name, colons)) = Self::pseudo_without_colon(&clause) {
+            let rest = raw_clause.trim_start_matches('_');
+            return Err(GrimoireCssError::CompileError {
+                message: format!(
+                    "The clause '{{{raw_clause}}}' has the pseudo-class '{name}' without '{colons}'. The selector matches nothing."
+                ),
+                span: (0, 0),
+                label: "Error in this spell".to_string(),
+                help: Some(format!(
+                    "Correct: {{{colons}{rest}}}\nThe clause comes right after the class. \
+{{:hover_>_div}} styles a child div when the element is hovered. {{:checked_~_span}} styles a span after \
+a checked input.\n\nSpell: '{raw_spell}'"
+                )),
+                source_file: None,
+            });
+        }
+        Ok(clause)
+    }
+
+    fn attach_class_to_clause(part: &str, base: &str) -> String {
+        if !part.contains('&') {
+            return format!("{base}{part}");
+        }
+        let mut positions = crate::core::spell::Spell::nesting_selector_offsets(part).peekable();
+        if positions.peek().is_none() {
+            return format!("{base}{part}");
+        }
+        let mut out = String::with_capacity(base.len() + part.len());
+        let mut start = 0;
+        for offset in positions {
+            out.push_str(&part[start..offset]);
+            out.push_str(base);
+            start = offset + 1;
+        }
+        out.push_str(&part[start..]);
+        out.truncate(out.trim_end().len());
+        let leading_whitespace = out.len() - out.trim_start().len();
+        out.drain(..leading_whitespace);
+        out
+    }
+
+    /// A pseudo-class or pseudo-element name at the start of focus text written without
+    /// colons, either right after the class or as the first descendant type selector.
+    /// None of these names is an HTML element, so `{_p}` or `{_div}` are not affected.
+    fn pseudo_without_colon(clause: &str) -> Option<(&str, &'static str)> {
+        let start = clause.trim_start_matches(' ');
+        let name_end = start
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(start.len());
+        let name = &start[..name_end];
+        let colons = match name.to_ascii_lowercase().as_str() {
+            "active" | "any-link" | "checked" | "default" | "defined" | "disabled" | "empty"
+            | "enabled" | "first-child" | "first-of-type" | "focus" | "focus-visible"
+            | "focus-within" | "has" | "hover" | "in-range" | "indeterminate" | "invalid"
+            | "is" | "last-child" | "last-of-type" | "not" | "nth-child" | "nth-last-child"
+            | "nth-last-of-type" | "nth-of-type" | "only-child" | "only-of-type" | "optional"
+            | "out-of-range" | "placeholder-shown" | "read-only" | "read-write" | "required"
+            | "target" | "valid" | "visited" | "where" => ":",
+            "after" | "before" | "marker" | "placeholder" | "selection" => "::",
+            _ => return None,
+        };
+        Some((name, colons))
+    }
+
+    /// The focus without each '_' directly after a '.', when it has one outside quotes and `[...]`.
+    fn clause_without_space_after_dot(clause: &str) -> Option<String> {
+        let (mut brackets, mut quote, mut escaped) = (0usize, None, false);
+        let mut fixed = String::with_capacity(clause.len());
+        let (mut after_dot, mut found) = (false, false);
+        for c in clause.chars() {
+            if after_dot && c == '_' {
+                found = true;
+                continue;
+            }
+            after_dot = false;
+            fixed.push(c);
+            if escaped {
+                escaped = false;
+            } else if let Some(end) = quote {
+                if c == '\\' {
+                    escaped = true;
+                } else if c == end {
+                    quote = None;
+                }
+            } else {
+                match c {
+                    '\\' => escaped = true,
+                    '\'' | '"' => quote = Some(c),
+                    '[' => brackets += 1,
+                    ']' => brackets = brackets.saturating_sub(1),
+                    '.' if brackets == 0 => after_dot = true,
+                    _ => {}
+                }
+            }
+        }
+        found.then_some(fixed)
+    }
+
+    /// Escape the original class token for use in a CSS selector.
     fn escape_css_class_name(&self, class_name: &str) -> Result<String, GrimoireCssError> {
-        let escaped = class_name
-            .chars()
-            .map(|c| match c {
+        let mut escaped = String::with_capacity(class_name.len() + 3);
+        let leading_hyphen = class_name.starts_with('-');
+        for (index, c) in class_name.chars().enumerate() {
+            match c {
+                // An identifier cannot start with a digit, or with '-' then a digit
+                // (e.g. the documented `2xl__` area); escape it as a code point, like CSS.escape.
+                '0'..='9' if index == 0 || (index == 1 && leading_hyphen) => {
+                    escaped.push_str(&format!("\\{:x} ", c as u32));
+                }
+                '-' if class_name.len() == 1 => escaped.push_str("\\-"),
                 '!' | '"' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | '.'
                 | '/' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '_'
-                | '`' | '{' | '|' | '}' | '~' => Ok(format!("\\{c}")),
+                | '`' | '{' | '|' | '}' | '~' => {
+                    escaped.push('\\');
+                    escaped.push(c);
+                }
                 ' ' => {
                     // IMPORTANT:
                     // - In HTML attributes, spaces are class separators, not part of a single class token.
@@ -283,30 +428,29 @@ Fix options:\n\
                     //
                     // We intentionally return a "context-carrying" error variant here. The outer layer
                     // (generate_css/create_compile_error) will attach the actual source and span.
-                    Err(GrimoireCssError::CompileError {
-                                                message: "Spaces are not allowed inside a single spell token.".to_string(),
+                    return Err(GrimoireCssError::CompileError {
+                        message: "A spell cannot contain a space.".to_string(),
                         span: (0, 0),
-                                                label: "Error in this spell".to_string(),
-                                                help: Some(format!(
-                                                        "You likely wrote a value with spaces inside a class attribute (HTML treats spaces as class separators).\n\
-Fix: replace spaces with '_' inside the value, e.g.:\n\
-    h=calc(100vh - 50px)  ->  h=calc(100vh_-_50px)\n\n\
-Offending spell: '{class_name}'"
-                                                )),
+                        label: "Error in this spell".to_string(),
+                        help: Some(format!(
+                            "In a class attribute, a space separates spells. Write '_' for each space in a value:\n\
+height:calc(100vh_-_50px)\n\n\
+Spell: '{class_name}'"
+                        )),
                         source_file: None,
-                    })
+                    });
                 }
-                _ => Ok(c.to_string()),
-            })
-            .collect::<Result<String, GrimoireCssError>>()?;
+                _ => escaped.push(c),
+            }
+        }
 
         if escaped.is_empty() {
             return Err(GrimoireCssError::CompileError {
-                message: format!("Empty spell token: '{class_name}'"),
+                message: format!("Empty spell: '{class_name}'"),
                 span: (0, 0),
                 label: "Error in this spell".to_string(),
                 help: Some(
-                    "Spell tokens must not be empty. Check for extra spaces or malformed templates in class/className."
+                    "Remove the empty spell. Look for extra spaces or broken spells in the class attribute."
                         .to_string(),
                 ),
                 source_file: None,
@@ -316,70 +460,16 @@ Offending spell: '{class_name}'"
         Ok(escaped)
     }
 
-    /// Generates a string representing the effects of the spell.
-    ///
-    /// # Arguments
-    ///
-    /// * `effect` - A reference to the effects string.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(String)` containing the formatted effects string.
-    /// * `Err(GrimoireCSSError)` if there is an error during effect generation.
-    fn generate_effect(effect: &str) -> Result<String, GrimoireCssError> {
-        Ok(effect.split(",").collect::<Vec<&str>>().join(":"))
-    }
-
-    /// Adapts the target string based on the configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `target` - A reference to the target string.
-    /// * `config` - A reference to the `GrimoireCSSConfig` object containing CSS configuration.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(String)` containing the adapted target string.
-    /// * `Err(GrimoireCSSError)` if there is an error during target adaptation.
+    /// Substitute declared variables using the rules for the target property.
     fn adapt_targets(
         &self,
         target: &str,
-        variables: &Option<Vec<(String, String)>>,
+        custom_property: bool,
     ) -> Result<String, GrimoireCssError> {
-        let mut result = String::new();
-
-        let formatted_target = target.split('_').collect::<Vec<&str>>().join(" ");
-
-        let variables = variables.as_ref();
-        let mut replaced_target = formatted_target.clone();
-
-        if let Some(v) = variables {
-            for (key, value) in v {
-                let placeholder = format!("${key}");
-                replaced_target = replaced_target.replace(&placeholder, value);
-            }
-        }
-
-        result.push_str(&replaced_target);
-
-        Ok(result)
+        substitute_variables(target, self.declared(), custom_property)
     }
 
-    /// Generates the base CSS and optional additional CSS (keyframes) based on the given property.
-    ///
-    /// This function delegates the generation logic to specific handlers depending on the property
-    /// (e.g., `g-anim`, `animation`, `animation-name`). For other properties, it generates a generic CSS string.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the adapted target string, representing the value for the CSS property.
-    /// * `css_class_name` - A reference to the CSS class name.
-    /// * `property` - A reference to the CSS property name (e.g., `g-anim`, `animation`, `animation-name`).
-    ///
-    /// # Returns
-    ///
-    /// * `Ok((String, Option<String>))` - The base CSS string and an optional string containing additional keyframes CSS.
-    /// * `Err(GrimoireCSSError)` - If an error occurs during the CSS generation process.
+    /// Keep keyframes separate so callers can share them across generated rules.
     fn generate_base_and_additional_css(
         &self,
         adapted_target: &str,
@@ -393,42 +483,24 @@ Offending spell: '{class_name}'"
                 self.handle_animation_name(adapted_target, css_class_name)
             }
             _ => {
-                if let Some(css_str) = try_handle_color_function(adapted_target)? {
-                    self.handle_generic_css(&css_str, css_class_name, property)
-                } else {
-                    self.handle_generic_css(adapted_target, css_class_name, property)
+                let resolved = resolve_color_functions(adapted_target)?;
+                let value = resolved.as_deref().unwrap_or(adapted_target);
+                // The optimizer would turn this invalid length into pixels.
+                if let Some(number) = unitless_length(property, value) {
+                    return Err(unitless_length_error(property, value, number));
                 }
+                self.handle_generic_css(value, css_class_name, property)
             }
         }
     }
 
-    /// Handles CSS generation for `g-anim` property.
-    ///
-    /// This function retrieves the corresponding animation from `ANIMATIONS`, replaces the
-    /// placeholder with the actual class name, and returns both the base CSS and keyframes.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the target animation name (e.g., `heart-beat`).
-    /// * `css_class_name` - A reference to the CSS class name that will replace the placeholder in the animation.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok((String, Option<String>))` - The base CSS and additional keyframes CSS.
-    /// * `Err(GrimoireCSSError)` - If the target animation is not found or any error occurs during processing.
+    /// Replace the animation placeholder with the selector, retaining the keyframes separately.
     fn handle_g_anim(
         &self,
         adapted_target: &str,
         css_class_name: &str,
     ) -> Result<(String, Option<String>), GrimoireCssError> {
-        if let Some(animation) = ANIMATIONS.get(adapted_target) {
-            let (keyframes, class) =
-                self.get_keyframe_class_from_animation(animation, adapted_target)?;
-            let base_css = class.replace(".GRIMOIRE_CSS_ANIMATION", css_class_name);
-            return Ok((base_css, Some(keyframes)));
-        }
-
-        if let Some(animation) = self.custom_animations.get(adapted_target) {
+        if let Some(animation) = self.animation_definition(adapted_target) {
             let (keyframes, class) =
                 self.get_keyframe_class_from_animation(animation, adapted_target)?;
             let base_css = class.replace(".GRIMOIRE_CSS_ANIMATION", css_class_name);
@@ -441,20 +513,6 @@ Offending spell: '{class_name}'"
         )))
     }
 
-    /// Handles CSS generation for the `animation` property.
-    ///
-    /// This function checks for the presence of keyframes in the animation name and generates the
-    /// appropriate base CSS and optional additional keyframes.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the animation value (e.g., `3s linear wobble`).
-    /// * `css_class_name` - A reference to the CSS class name used for generating the base CSS.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok((String, Option<String>))` - The base CSS and optional keyframes.
-    /// * `Err(GrimoireCSSError)` - If any error occurs during processing.
     fn handle_animation(
         &self,
         adapted_target: &str,
@@ -465,19 +523,6 @@ Offending spell: '{class_name}'"
         Ok((base_css, additional_css))
     }
 
-    /// Handles CSS generation for the `animation-name` property.
-    ///
-    /// This function retrieves keyframes from the animation name and generates the base CSS for the `animation-name` property.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the animation name (e.g., `tada`).
-    /// * `css_class_name` - A reference to the CSS class name for generating the base CSS.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok((String, Option<String>))` - The base CSS and optional additional keyframes.
-    /// * `Err(GrimoireCSSError)` - If any error occurs during processing.
     fn handle_animation_name(
         &self,
         adapted_target: &str,
@@ -488,20 +533,7 @@ Offending spell: '{class_name}'"
         Ok((base_css, additional_css))
     }
 
-    /// Generates generic CSS for properties not specifically handled (`g-anim`, `animation`, or `animation-name`).
-    ///
-    /// This function uses regular expressions to capture patterns in the target string and apply any necessary transformations.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the target value for the CSS property.
-    /// * `css_class_name` - A reference to the CSS class name.
-    /// * `property` - A reference to the CSS property name.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok((String, Option<String>))` - The base CSS string and an optional string containing additional keyframes CSS.
-    /// * `Err(GrimoireCSSError)` - If an error occurs during processing.
+    /// Expand responsive size functions only when the value can contain a function.
     fn handle_generic_css(
         &self,
         adapted_target: &str,
@@ -509,8 +541,30 @@ Offending spell: '{class_name}'"
         property: &str,
     ) -> Result<(String, Option<String>), GrimoireCssError> {
         let base_css = format!("{css_class_name}{{{property}:{adapted_target};}}");
+        // Every function match requires '('; plain values need no compiled matcher.
+        // Check the adapted value because variables can introduce a function.
+        // Without a Grimoire function or whitespace, matching cannot rewrite the
+        // value: the calculation map stays empty and normalization is identical.
+        if !adapted_target.contains('(')
+            || (!adapted_target.contains("mrs(")
+                && !adapted_target.contains("mfs(")
+                && !adapted_target.chars().any(char::is_whitespace))
+        {
+            return Ok((base_css, None));
+        }
         let captures = self
             .base_css_regex
+            .get_or_try_init(|| {
+                BASE_CSS_REGEX
+                    .get_or_try_init(|| {
+                        Regex::new(r"(\w+)\(([^)]*)\)").map_err(|_| {
+                            GrimoireCssError::Regex(regex::Error::Syntax(
+                                "Invalid regex pattern".to_string(),
+                            ))
+                        })
+                    })
+                    .cloned()
+            })?
             .captures_iter(adapted_target)
             .collect::<Vec<_>>();
 
@@ -530,34 +584,12 @@ Offending spell: '{class_name}'"
         }
     }
 
-    /// Retrieves additional CSS (keyframes) based on the animation name.
-    ///
-    /// This function checks if the given animation name corresponds to any predefined animation in the `ANIMATIONS` list
-    /// or in the user's `custom_animations`.
-    /// If a matching animation is found, the corresponding keyframes are returned.
-    ///
-    /// # Arguments
-    ///
-    /// * `adapted_target` - A reference to the target animation value or name.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(Some(String))` - The keyframes CSS if a matching animation is found.
-    /// * `Ok(None)` - If no matching keyframes are found.
-    /// * `Err(GrimoireCSSError)` - If an error occurs during processing.
+    /// Look up keyframes referenced by the animation value.
     fn get_additional_css(&self, adapted_target: &str) -> Result<Option<String>, GrimoireCssError> {
-        if let Some(grimoire_animation_name) = Self::find_grimoire_animation_name(adapted_target)
-            && let Some(animation) = ANIMATIONS.get(grimoire_animation_name)
-        {
-            let (keyframes, _) =
-                self.get_keyframe_class_from_animation(animation, grimoire_animation_name)?;
-            return Ok(Some(keyframes));
-        };
-
-        for adapted_target_item in adapted_target.split_whitespace() {
-            if let Some(custom_animation) = self.custom_animations.get(adapted_target_item) {
-                let (keyframes, _) =
-                    self.get_keyframe_class_from_animation(custom_animation, adapted_target_item)?;
+        // The first name from the left that has a definition gives the keyframes.
+        for name in adapted_target.split_whitespace() {
+            if let Some(animation) = self.animation_definition(name) {
+                let (keyframes, _) = self.get_keyframe_class_from_animation(animation, name)?;
                 return Ok(Some(keyframes));
             }
         }
@@ -565,20 +597,14 @@ Offending spell: '{class_name}'"
         Ok(None)
     }
 
-    /// Handles specific grimoire functions in the target string.
-    ///
-    /// # Arguments
-    ///
-    /// * `target` - A reference to the target string.
-    /// * `captures` - A vector of regex captures from the target string.
-    /// * `property` - A reference to the CSS property string.
-    /// * `css_class_name` - A reference to the CSS class name string.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(Some((String, String)))` containing the base and media query CSS strings if functions are handled.
-    /// * `Ok(None)` if no functions are found.
-    /// * `Err(GrimoireCSSError)` if there is an error during function handling.
+    /// A project animation takes precedence over a built-in animation of the same name.
+    fn animation_definition(&self, name: &str) -> Option<&str> {
+        self.custom_animations
+            .get(name)
+            .or_else(|| ANIMATIONS.get(name).map(String::as_str))
+    }
+
+    /// Expand size functions and preserve the order of their media rules.
     fn handle_grimoire_functions(
         &self,
         target: &str,
@@ -667,7 +693,6 @@ Offending spell: '{class_name}'"
             //  No media queries — return only the base
             Ok(Some((new_base, String::new())))
         } else {
-            // Iterate over media in the order they were added
             let mut media_queries_str = String::new();
             for media_item in &mut media {
                 let media_value: Vec<String> = parts
@@ -698,18 +723,6 @@ Offending spell: '{class_name}'"
         }
     }
 
-    /// Handles the `mrs` function for responsive sizing.
-    ///
-    /// # Arguments
-    ///
-    /// * `args` - A reference to the arguments string.
-    /// * `screen_sizes_state` - A mutable reference to a set of screen sizes.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(Some((String, [(String, String); 2])))` containing the base size and media queries.
-    /// * `Ok(None)` if no valid responsive size is found.
-    /// * `Err(GrimoireCSSError)` if there is an error during responsive size handling.
     fn handle_mrs(
         &self,
         args: &str,
@@ -725,16 +738,6 @@ Offending spell: '{class_name}'"
         self.make_responsive_size(min_size, max_size, min_vw, max_vw, screen_sizes_state)
     }
 
-    /// Handles the `mfs` function for fluid sizing using CSS clamp().
-    ///
-    /// # Arguments
-    ///
-    /// * `args` - A reference to the arguments string.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(String)` containing the CSS clamp() function with calculated values.
-    /// * `Err(GrimoireCSSError)` if there is an error during fluid size handling.
     fn handle_mfs(&self, args: &str) -> Result<String, GrimoireCssError> {
         let mut parts = args.split(' ');
 
@@ -746,21 +749,7 @@ Offending spell: '{class_name}'"
         self.make_fluid_size(min_size, max_size, min_vw, max_vw)
     }
 
-    /// Generates a responsive size and corresponding media queries based on the given parameters.
-    ///
-    /// # Arguments
-    ///
-    /// * `min_size` - A reference to the minimum size string (e.g., "100px").
-    /// * `max_size` - A reference to the maximum size string (e.g., "200px").
-    /// * `min_vw` - An optional reference to the minimum viewport width (e.g., "480px").
-    /// * `max_vw` - An optional reference to the maximum viewport width (e.g., "1280px").
-    /// * `screen_sizes_state` - A mutable reference to a `HashSet` tracking the current screen sizes used.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(Some((String, [(String, String); 2])))` containing the base size and an array of media queries.
-    /// * `Ok(None)` if the input sizes and viewport widths are incompatible.
-    /// * `Err(GrimoireCSSError)` if there is an error in processing the sizes or if the screen sizes state is invalid.
+    /// Interpolate between the endpoint sizes and emit rules for the viewport bounds.
     fn make_responsive_size(
         &self,
         min_size: &str,
@@ -780,14 +769,19 @@ Offending spell: '{class_name}'"
             None => 1280.0,
         };
 
-        let min_size_unit = self.mrs_regex.find(min_size).map_or("", |m| m.as_str());
-        let max_size_unit = self.mrs_regex.find(max_size).map_or("", |m| m.as_str());
+        let mrs_regex = self.mrs_regex.get_or_try_init(|| {
+            MRS_REGEX
+                .get_or_try_init(|| Regex::new(r"[a-zA-Z]+"))
+                .cloned()
+        })?;
+        let min_size_unit = mrs_regex.find(min_size).map_or("", |m| m.as_str());
+        let max_size_unit = mrs_regex.find(max_size).map_or("", |m| m.as_str());
         let min_vw_unit = match min_vw {
-            Some(i) => self.mrs_regex.find(i).map_or("", |m| m.as_str()),
+            Some(i) => mrs_regex.find(i).map_or("", |m| m.as_str()),
             None => "px",
         };
         let max_vw_unit = match max_vw {
-            Some(i) => self.mrs_regex.find(i).map_or("", |m| m.as_str()),
+            Some(i) => mrs_regex.find(i).map_or("", |m| m.as_str()),
             None => "px",
         };
 
@@ -835,19 +829,7 @@ Offending spell: '{class_name}'"
         }
     }
 
-    /// Generates a fluid size using CSS clamp() function based on the given parameters.
-    ///
-    /// # Arguments
-    ///
-    /// * `min_size` - A reference to the minimum size string (e.g., "100px").
-    /// * `max_size` - A reference to the maximum size string (e.g., "200px").
-    /// * `min_vw` - An optional reference to the minimum viewport width (e.g., "480px").
-    /// * `max_vw` - An optional reference to the maximum viewport width (e.g., "1280px").
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(String)` containing the CSS clamp() function with calculated values.
-    /// * `Err(GrimoireCSSError)` if there is an error in processing the sizes.
+    /// Express the interpolated size as a bounded CSS `clamp()` value.
     fn make_fluid_size(
         &self,
         min_size: &str,
@@ -866,8 +848,13 @@ Offending spell: '{class_name}'"
             Some(i) => self.strip_unit(i)?,
             None => 1280.0,
         };
-        let min_size_unit = self.mrs_regex.find(min_size).map_or("", |m| m.as_str());
-        let max_size_unit = self.mrs_regex.find(max_size).map_or("", |m| m.as_str());
+        let mrs_regex = self.mrs_regex.get_or_try_init(|| {
+            MRS_REGEX
+                .get_or_try_init(|| Regex::new(r"[a-zA-Z]+"))
+                .cloned()
+        })?;
+        let min_size_unit = mrs_regex.find(min_size).map_or("", |m| m.as_str());
+        let max_size_unit = mrs_regex.find(max_size).map_or("", |m| m.as_str());
 
         if min_size_unit != max_size_unit {
             return Err(GrimoireCssError::InvalidInput(
@@ -892,18 +879,14 @@ Offending spell: '{class_name}'"
         Ok(format!("clamp({min_size}, {preferred}, {max_size})"))
     }
 
-    /// Strips the unit from a CSS size value and returns the numeric part.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - A reference to the value string containing the unit.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(f64)` containing the numeric part of the value.
-    /// * `Err(GrimoireCSSError)` if there is an error during unit stripping.
+    /// Parse the numeric part of a size for interpolation.
     fn strip_unit(&self, value: &str) -> Result<f64, GrimoireCssError> {
-        if let Some(captures) = self.unit_regex.captures(value) {
+        let unit_regex = self.unit_regex.get_or_try_init(|| {
+            UNIT_REGEX
+                .get_or_try_init(|| Regex::new(r"(\d+(\.\d+)?)"))
+                .cloned()
+        })?;
+        if let Some(captures) = unit_regex.captures(value) {
             captures[1].parse::<f64>().map_err(|_| {
                 GrimoireCssError::InvalidInput(format!("Failed to parse unit from value: {value}"))
             })
@@ -914,21 +897,6 @@ Offending spell: '{class_name}'"
         }
     }
 
-    pub fn replace_class_name(
-        &self,
-        old_class_name: &str,
-        new_class_name: &str,
-        generated_css: &str,
-    ) -> String {
-        generated_css.replace(old_class_name, new_class_name)
-    }
-
-    pub fn find_grimoire_animation_name(adapted_target: &str) -> Option<&str> {
-        adapted_target
-            .split_whitespace()
-            .find(|&target| ANIMATIONS.contains_key(target))
-    }
-
     pub fn get_keyframe_class_from_animation(
         &self,
         animation: &str,
@@ -936,10 +904,20 @@ Offending spell: '{class_name}'"
     ) -> Result<(String, String), GrimoireCssError> {
         let mut keyframes = animation.to_string();
 
-        if let Some(class_block_match) = self.animation_block_regex.find(&keyframes) {
+        let animation_block_regex = self.animation_block_regex.get_or_try_init(|| {
+            ANIMATION_BLOCK_REGEX
+                .get_or_try_init(|| Regex::new(r"(?m)(\.GRIMOIRE_CSS_ANIMATION\s*\{[^}]*\})"))
+                .cloned()
+        })?;
+        if let Some(class_block_match) = animation_block_regex.find(&keyframes) {
             let class_block = class_block_match.as_str().to_string();
             keyframes.replace_range(class_block_match.range(), "");
 
+            Ok((keyframes.trim().to_string(), class_block))
+        } else if keyframes.contains("@keyframes") {
+            // The class block is optional: without it the class sets the animation name.
+            let class_block =
+                format!(".GRIMOIRE_CSS_ANIMATION {{ animation-name: {animation_name}; }}");
             Ok((keyframes.trim().to_string(), class_block))
         } else {
             Err(GrimoireCssError::InvalidInput(format!(
@@ -953,20 +931,126 @@ mod tests {
     use crate::core::{ConfigFs, GrimoireCssError, css_generator::CssGenerator, spell::Spell};
 
     #[test]
+    fn invariant_matchers_keep_parallel_generator_settings_independent() {
+        std::thread::scope(|scope| {
+            for min in [50, 100, 150, 200] {
+                scope.spawn(move || {
+                    for _ in 0..4 {
+                        let variables = Some(vec![(
+                            "size".to_string(),
+                            format!("mfs({min}px {}px 400px 800px)", min * 2),
+                        )]);
+                        let animations = std::collections::HashMap::<String, String>::new();
+                        let generator = CssGenerator::new(&variables, &animations).unwrap();
+                        let spell = Spell::new(
+                            "width:$size",
+                            &std::collections::HashSet::new(),
+                            &None,
+                            (0, 11),
+                            None,
+                        )
+                        .unwrap()
+                        .unwrap();
+                        let css = generator.generate_css(&spell).unwrap().unwrap().0;
+                        assert_eq!(
+                            css,
+                            format!(
+                                r".width\:\$size{{width:clamp({min}px, {}vw + 0px, {}px);}}",
+                                f64::from(min) / 4.0,
+                                min * 2,
+                            )
+                        );
+                        assert!(
+                            generator
+                                .handle_generic_css("mfs(10px 20em)", ".x", "width")
+                                .is_err()
+                        );
+                        assert_eq!(
+                            generator
+                                .handle_generic_css("σ(1px  +  2px)", ".x", "width")
+                                .unwrap()
+                                .0,
+                            ".x{width:σ(1px + 2px);}"
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn test_escape_css_class_name() {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let class_name = "g!font-size=mrs(14px_16px_380px_800px);";
+        let class_name = "font-size:mrs(14px_16px_380px_800px)";
         let result = generator.escape_css_class_name(class_name);
 
         assert!(result.is_ok());
         let escaped_name = result.unwrap();
 
+        assert_eq!(escaped_name, r"font-size\:mrs\(14px\_16px\_380px\_800px\)");
+    }
+
+    #[test]
+    fn class_escaping_keeps_punctuation_and_utf8_bytes() {
+        let config = ConfigFs::default();
+        let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
         assert_eq!(
-            escaped_name,
-            r"g\!font-size\=mrs\(14px\_16px\_380px\_800px\)\;"
+            generator
+                .escape_css_class_name(r##"!"#$%&'()*+,./:;<=>?@[\]^_`{|}~"##)
+                .unwrap(),
+            r##"\!\"\#\$\%\&\'\(\)\*\+\,\.\/\:\;\<\=\>\?\@\[\\\]\^\_\`\{\|\}\~"##
         );
+        assert_eq!(
+            generator.escape_css_class_name("A0-zé🧙中_=red").unwrap(),
+            r"A0-zé🧙中\_\=red"
+        );
+    }
+
+    #[test]
+    fn class_escaping_makes_leading_digits_valid_identifiers() {
+        let config = ConfigFs::default();
+        let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
+        for (raw, expected) in [
+            ("2xl__margin:0", r"\32 xl\_\_margin\:0"),
+            ("-1x:red", r"-\31 x\:red"),
+            ("-", r"\-"),
+            ("x2:red", r"x2\:red"),
+            ("--v:1", r"--v\:1"),
+        ] {
+            assert_eq!(
+                generator.escape_css_class_name(raw).unwrap(),
+                expected,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_escaping_keeps_empty_and_space_diagnostics() {
+        let config = ConfigFs::default();
+        let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
+        for (token, expected) in [
+            ("", "Empty spell: ''"),
+            ("red blue", "A spell cannot contain a space."),
+        ] {
+            let GrimoireCssError::CompileError {
+                message,
+                span,
+                label,
+                help,
+                source_file,
+            } = generator.escape_css_class_name(token).unwrap_err()
+            else {
+                panic!("expected existing CompileError")
+            };
+            assert_eq!(message, expected);
+            assert_eq!(span, (0, 0));
+            assert_eq!(label, "Error in this spell");
+            assert!(help.is_some());
+            assert!(source_file.is_none());
+        }
     }
 
     #[test]
@@ -974,19 +1058,19 @@ mod tests {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let raw_spell = "md__{_>_p}hover:h=100px";
-        let effects = "hover".to_string();
-        let raw_spell_focus = "_>_p";
-        let with_template = false;
+        let raw_spell = "md__{:hover_>_p}height:100px";
+        let raw_clause = ":hover_>_p";
 
-        let result =
-            generator.generate_css_class_name(raw_spell, &effects, raw_spell_focus, with_template);
+        let result = generator.generate_css_class_name(raw_spell, raw_clause);
 
         assert!(result.is_ok());
         let (class_name, base_name) = result.unwrap();
 
-        assert_eq!(class_name, r".md\_\_\{\_\>\_p\}hover\:h\=100px:hover > p");
-        assert_eq!(base_name, r".md\_\_\{\_\>\_p\}hover\:h\=100px");
+        assert_eq!(
+            class_name,
+            r".md\_\_\{\:hover\_\>\_p\}height\:100px:hover > p"
+        );
+        assert_eq!(base_name, r".md\_\_\{\:hover\_\>\_p\}height\:100px");
     }
 
     #[test]
@@ -994,18 +1078,11 @@ mod tests {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let raw_spell = "md__{_>_p}hover:g-anim=bounce-in";
-        let effects = "hover".to_string();
-        let raw_spell_focus = "_>_p";
-        let with_template = false;
+        let raw_spell = "md__{:hover_>_p}g-anim:bounce-in";
+        let raw_clause = ":hover_>_p";
         let adapted_target = "bounce-in";
 
-        let (class_name, _) = generator.generate_css_class_name(
-            raw_spell,
-            &effects,
-            raw_spell_focus,
-            with_template,
-        )?;
+        let (class_name, _) = generator.generate_css_class_name(raw_spell, raw_clause)?;
 
         let result =
             generator.generate_base_and_additional_css(adapted_target, &class_name, "g-anim");
@@ -1013,7 +1090,7 @@ mod tests {
         assert!(result.is_ok());
         let (base_css, additional_css) = result.unwrap();
 
-        let expect = r#".md\_\_\{\_\>\_p\}hover\:g-anim\=bounce-in:hover > p {
+        let expect = r#".md\_\_\{\:hover\_\>\_p\}g-anim\:bounce-in:hover > p {
   animation-duration: 0.75s;
   animation-name: bounce-in;
 }"#;
@@ -1030,18 +1107,11 @@ mod tests {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let raw_spell = "md__{_>_p}hover:anim-n=swing";
-        let effects = "hover".to_string();
-        let raw_spell_focus = "_>_p";
-        let with_template = false;
+        let raw_spell = "md__{:hover_>_p}animation-name:swing";
+        let raw_clause = ":hover_>_p";
         let adapted_target = "swing";
 
-        let (class_name, _) = generator.generate_css_class_name(
-            raw_spell,
-            &effects,
-            raw_spell_focus,
-            with_template,
-        )?;
+        let (class_name, _) = generator.generate_css_class_name(raw_spell, raw_clause)?;
 
         let result = generator.generate_base_and_additional_css(
             adapted_target,
@@ -1054,7 +1124,7 @@ mod tests {
 
         assert_eq!(
             base_css,
-            r".md\_\_\{\_\>\_p\}hover\:anim-n\=swing:hover > p{animation-name:swing;}"
+            r".md\_\_\{\:hover\_\>\_p\}animation-name\:swing:hover > p{animation-name:swing;}"
         );
         assert!(additional_css.is_some());
         assert!(additional_css.unwrap().starts_with("@keyframes swing"));
@@ -1067,18 +1137,11 @@ mod tests {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let raw_spell = "anim=3s_linear_wobble";
-        let effects = String::new();
-        let raw_spell_focus = String::new();
-        let with_template = false;
+        let raw_spell = "animation:3s_linear_wobble";
+        let raw_clause = String::new();
         let adapted_target = "3s linear wobble";
 
-        let (class_name, _) = generator.generate_css_class_name(
-            raw_spell,
-            &effects,
-            &raw_spell_focus,
-            with_template,
-        )?;
+        let (class_name, _) = generator.generate_css_class_name(raw_spell, &raw_clause)?;
 
         let result =
             generator.generate_base_and_additional_css(adapted_target, &class_name, "animation");
@@ -1088,7 +1151,7 @@ mod tests {
 
         assert_eq!(
             base_css,
-            r".anim\=3s\_linear\_wobble{animation:3s linear wobble;}"
+            r".animation\:3s\_linear\_wobble{animation:3s linear wobble;}"
         );
         assert!(additional_css.is_some());
         assert!(additional_css.unwrap().starts_with("@keyframes wobble"));
@@ -1101,18 +1164,11 @@ mod tests {
         let config = ConfigFs::default();
         let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
 
-        let raw_spell = "d=grid";
-        let effects = String::new();
-        let raw_spell_focus = String::new();
-        let with_template = false;
+        let raw_spell = "d:grid";
+        let raw_clause = String::new();
         let adapted_target = "grid";
 
-        let (class_name, _) = generator.generate_css_class_name(
-            raw_spell,
-            &effects,
-            &raw_spell_focus,
-            with_template,
-        )?;
+        let (class_name, _) = generator.generate_css_class_name(raw_spell, &raw_clause)?;
 
         let result =
             generator.generate_base_and_additional_css(adapted_target, &class_name, "display");
@@ -1120,40 +1176,56 @@ mod tests {
         assert!(result.is_ok());
         let (base_css, additional_css) = result.unwrap();
 
-        assert_eq!(base_css, r".d\=grid{display:grid;}");
+        assert_eq!(base_css, r".d\:grid{display:grid;}");
         assert!(additional_css.is_none());
 
         Ok(())
     }
 
     #[test]
-    fn test_generate_base_and_additional_css_templated_spell() -> Result<(), GrimoireCssError> {
-        let config = ConfigFs::default();
-        let generator = CssGenerator::new(&config.variables, &config.custom_animations).unwrap();
+    fn ordinary_functions_preserve_existing_whitespace_semantics() {
+        let animations = std::collections::HashMap::<String, String>::new();
+        let generator = CssGenerator::new(&None, &animations).unwrap();
+        for (value, expected) in [
+            ("calc(1px+2px)", "calc(1px+2px)"),
+            ("calc(1px  +  2px)", "calc(1px + 2px)"),
+            ("σ(1px\u{2003}+\u{2003}2px)", "σ(1px + 2px)"),
+            ("☃(1px  +  2px)", "☃(1px  +  2px)"),
+        ] {
+            assert_eq!(
+                generator
+                    .handle_generic_css(value, ".value", "width")
+                    .unwrap(),
+                (format!(".value{{width:{expected};}}"), None),
+                "value: {value}"
+            );
+        }
+    }
 
-        let raw_spell = "d=grid";
-        let effects = String::new();
-        let raw_spell_focus = String::new();
-        let with_template = true;
-        let adapted_target = "grid";
-
-        let (class_name, _) = generator.generate_css_class_name(
-            raw_spell,
-            &effects,
-            &raw_spell_focus,
-            with_template,
-        )?;
-
-        let result =
-            generator.generate_base_and_additional_css(adapted_target, &class_name, "display");
-
-        assert!(result.is_ok());
-        let (base_css, additional_css) = result.unwrap();
-
-        assert_eq!(base_css, r".g\!d\=grid\;{display:grid;}");
-        assert!(additional_css.is_none());
-
-        Ok(())
+    #[test]
+    fn variable_introduced_function_is_processed_after_an_ordinary_value() {
+        let variables = Some(vec![(
+            "size".to_string(),
+            "mrs(14px 16px 380px 800px)".to_string(),
+        )]);
+        let animations: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let generator = CssGenerator::new(&variables, &animations).unwrap();
+        let seen = std::collections::HashSet::new();
+        let plain = Spell::new("width:10px", &seen, &None, (0, 6), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            generator.generate_css(&plain).unwrap().unwrap().0,
+            r".width\:10px{width:10px;}"
+        );
+        let fluid = Spell::new("width:$size", &seen, &None, (0, 7), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            generator.generate_css(&fluid).unwrap().unwrap().0,
+            r".width\:\$size{width:14px;}@media screen and (min-width: 380px) {.width\:\$size{width: calc(14px + 2 * ((100vw - 380px) / 420));}}@media screen and (min-width: 800px) {.width\:\$size{width: 16px;}}"
+        );
     }
 
     #[test]
@@ -1198,9 +1270,15 @@ mod tests {
         let scrolls: Option<std::collections::HashMap<String, crate::core::ScrollDefinition>> =
             None;
 
-        let spell = Spell::new("bg-c=pink", &shared_spells, &scrolls, (0, 0), None)
-            .unwrap()
-            .unwrap();
+        let spell = Spell::new(
+            "background-color:pink",
+            &shared_spells,
+            &scrolls,
+            (0, 0),
+            None,
+        )
+        .unwrap()
+        .unwrap();
 
         let result = generator.generate_css(&spell);
 
@@ -1212,12 +1290,12 @@ mod tests {
 
         let (css, _, _) = option_value.unwrap();
 
-        assert_eq!(css, ".bg-c\\=pink{background-color:pink;}");
+        assert_eq!(css, ".background-color\\:pink{background-color:pink;}");
 
         // --- COMPLEX ---
 
         let spell_complex = Spell::new(
-            "{[data-theme='light']_p}font-sz=mrs(14px_16px_380px_800px)",
+            "{[data-theme='light']_p}font-size:mrs(14px_16px_380px_800px)",
             &shared_spells,
             &scrolls,
             (0, 0),
@@ -1238,7 +1316,7 @@ mod tests {
 
         assert_eq!(
             css,
-            r".\{\[data-theme\=\'light\'\]\_p\}font-sz\=mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size:14px;}@media screen and (min-width: 380px) {.\{\[data-theme\=\'light\'\]\_p\}font-sz\=mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size: calc(14px + 2 * ((100vw - 380px) / 420));}}@media screen and (min-width: 800px) {.\{\[data-theme\=\'light\'\]\_p\}font-sz\=mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size: 16px;}}"
+            r".\{\[data-theme\=\'light\'\]\_p\}font-size\:mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size:14px;}@media screen and (min-width: 380px) {.\{\[data-theme\=\'light\'\]\_p\}font-size\:mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size: calc(14px + 2 * ((100vw - 380px) / 420));}}@media screen and (min-width: 800px) {.\{\[data-theme\=\'light\'\]\_p\}font-size\:mrs\(14px\_16px\_380px\_800px\)[data-theme='light'] p{font-size: 16px;}}"
         );
     }
 
@@ -1257,7 +1335,7 @@ mod tests {
             "clamp(14px, 0.4761904761904762vw + 12.19047619047619px, 16px)"
         );
 
-        // case without min_vw и max_vw
+        // Use the default viewport range when both bounds are absent.
         let result = generator.make_fluid_size("10rem", "20rem", None, None);
         assert!(result.is_ok());
 

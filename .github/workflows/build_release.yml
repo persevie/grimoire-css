@@ -17,7 +17,7 @@ jobs:
       NEW_TAG: ${{ steps.release_check.outputs.NEW_TAG }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -56,16 +56,14 @@ jobs:
     if: needs.determine_release.outputs.SHOULD_RELEASE == 'true'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: 1.93.0
-          components: clippy,rustfmt
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.100.1
 
       - name: Print Rust toolchain versions
         run: |
@@ -74,10 +72,10 @@ jobs:
           cargo --version
 
       - name: Install llvm-tools-preview
-        run: rustup component add llvm-tools-preview
+        run: rustup component add --toolchain 1.100.1 llvm-tools-preview
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
@@ -85,7 +83,7 @@ jobs:
             ${{ runner.os }}-cargo-registry-
 
       - name: Cache Cargo index
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -93,7 +91,7 @@ jobs:
             ${{ runner.os }}-cargo-git-
 
       - name: Cache Cargo build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
@@ -101,14 +99,15 @@ jobs:
             ${{ runner.os }}-cargo-build-
 
       - name: Install grcov
-        run: cargo install grcov
+        run: cargo install grcov --version 0.10.7 --locked
 
       - name: Run tests with coverage
         run: ./scripts/coverage.sh
 
       - name: Codecov upload lcov.info
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
+          version: v11.3.2
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -159,17 +158,14 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: 1.93.0
-          target: ${{ matrix.target }}
-          components: clippy,rustfmt
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt --target ${{ matrix.target }}
+          rustup override set 1.100.1
 
       - name: Print Rust toolchain versions
         run: |
@@ -178,7 +174,7 @@ jobs:
           cargo --version
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
@@ -186,7 +182,7 @@ jobs:
             ${{ runner.os }}-cargo-registry-
 
       - name: Cache Cargo git
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -194,7 +190,7 @@ jobs:
             ${{ runner.os }}-cargo-git-
 
       - name: Cache Cargo build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ runner.os }}-build-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
@@ -202,7 +198,10 @@ jobs:
             ${{ runner.os }}-build-${{ matrix.target }}-
 
       - name: Build project
-        run: cargo build --locked --release --target ${{ matrix.target }} --features lsp,mcp --bin grimoire_css --bin grimoire_css_lsp --bin grimoire_css_mcp
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} --bin grimoire_css
+          cargo build --locked --release --target ${{ matrix.target }} --features lsp --bin grimoire_css_lsp
+          cargo build --locked --release --target ${{ matrix.target }} --features mcp --bin grimoire_css_mcp
 
       - name: Prepare artifact
         run: |
@@ -212,7 +211,7 @@ jobs:
           cp "${{ matrix.mcp_artifact_path }}" "artifacts/${{ matrix.mcp_asset_name }}"
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: artifacts/
@@ -224,14 +223,12 @@ jobs:
     if: needs.determine_release.outputs.SHOULD_RELEASE == 'true'
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: 1.93.0
-          components: clippy,rustfmt
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.100.1
 
       - name: Print Rust toolchain versions
         run: |
@@ -240,7 +237,7 @@ jobs:
           cargo --version
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
@@ -248,7 +245,7 @@ jobs:
             ${{ runner.os }}-cargo-registry-
 
       - name: Cache Cargo git
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -259,7 +256,10 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          cargo login ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN is not configured."
+            exit 1
+          fi
           cargo publish --locked
 
   release:
@@ -269,7 +269,7 @@ jobs:
     if: needs.determine_release.outputs.SHOULD_RELEASE == 'true'
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -285,7 +285,7 @@ jobs:
           fi
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./artifacts
 
@@ -297,12 +297,216 @@ jobs:
           git push origin "${{ needs.determine_release.outputs.NEW_TAG }}"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ needs.determine_release.outputs.NEW_TAG }}
           files: ./artifacts/**/*
           body_path: releases/${{ needs.determine_release.outputs.NEW_TAG }}.md
           draft: false
           prerelease: false
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release_npm:
+    name: Publish the npm packages after the engine
+    runs-on: ubuntu-latest
+    needs: [determine_release, release]
+    # Runs on every push after a successful engine release, so a failed publication is retried
+    # by the next push to main; versions that npm has are skipped.
+    if: >-
+      always() && !cancelled() &&
+      needs.determine_release.result == 'success' &&
+      (needs.determine_release.outputs.SHOULD_RELEASE == 'false' ||
+       needs.release.result == 'success')
+    permissions:
+      contents: read
+      # npm trusted publishing and provenance use the OIDC token of this job.
+      id-token: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+
+      - name: Download the CLI binaries of the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^version = ' Cargo.toml | head -n1 | awk -F\" '{print $2}')
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern 'grimoire_css-*' --dir release-assets
+
+      - name: Assemble and check the packages
+        run: node npm/scripts/assemble.cjs --release release-assets npm-packages
+
+      - name: Publish the versions that npm does not have
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # Without NPM_TOKEN, npm uses trusted publishing for this workflow.
+          if [[ -n "$NPM_TOKEN" ]]; then
+            printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/npmrc"
+            export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
+          fi
+          node npm/scripts/publish.cjs npm-packages
+
+  determine_toolkit_release:
+    name: Determine if a Toolkit release is needed after the engine
+    runs-on: ubuntu-latest
+    needs: [determine_release, release]
+    if: >-
+      always() && !cancelled() &&
+      needs.determine_release.result == 'success' &&
+      (needs.determine_release.outputs.SHOULD_RELEASE == 'false' ||
+       needs.release.result == 'success')
+    outputs:
+      SHOULD_RELEASE: ${{ steps.release_check.outputs.SHOULD_RELEASE }}
+      NEW_TAG: ${{ steps.release_check.outputs.NEW_TAG }}
+      EXT_VERSION: ${{ steps.release_check.outputs.EXT_VERSION }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Determine if release is needed
+        id: release_check
+        shell: bash
+        run: |
+          git fetch --tags
+          EXT_VERSION=$(node -p "require('./extensions/vscode/package.json').version")
+          echo "Extension version: $EXT_VERSION"
+          TAG="vscode-v$EXT_VERSION"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists. No release needed."
+            echo "SHOULD_RELEASE=false" >> $GITHUB_OUTPUT
+          else
+            echo "No existing tag for version $EXT_VERSION. Release is needed."
+            echo "SHOULD_RELEASE=true" >> $GITHUB_OUTPUT
+            echo "NEW_TAG=$TAG" >> $GITHUB_OUTPUT
+            echo "EXT_VERSION=$EXT_VERSION" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Require published engine LSP before Toolkit
+        if: steps.release_check.outputs.SHOULD_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          ENGINE_VERSION=$(grep '^version = ' Cargo.toml | head -n1 | awk -F\" '{print $2}')
+          gh release view "v$ENGINE_VERSION" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/engine-release.json"
+          python3 scripts/check_engine_release.py "$ENGINE_VERSION" < "$RUNNER_TEMP/engine-release.json"
+
+  build_toolkit:
+    name: Build VSIX
+    runs-on: ubuntu-latest
+    needs: determine_toolkit_release
+    # always(): a Toolkit-only update skips the engine jobs, and GitHub would skip this job with them.
+    if: >-
+      always() && !cancelled() &&
+      needs.determine_toolkit_release.result == 'success' &&
+      needs.determine_toolkit_release.outputs.SHOULD_RELEASE == 'true'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+          cache: "npm"
+          cache-dependency-path: "extensions/vscode/package-lock.json"
+
+      - name: Install
+        working-directory: extensions/vscode
+        run: npm ci
+
+      - name: Lint (Biome)
+        working-directory: extensions/vscode
+        run: npm run lint
+
+      - name: Compile (tsc)
+        working-directory: extensions/vscode
+        run: npm run compile
+
+      - name: Unit tests
+        working-directory: extensions/vscode
+        run: npm test
+
+      - name: Package VSIX
+        working-directory: extensions/vscode
+        run: |
+          npm run package -- -o "grimoirecss-vscode-${{ needs.determine_toolkit_release.outputs.EXT_VERSION }}.vsix"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix
+          path: extensions/vscode/*.vsix
+
+  release_toolkit:
+    name: Release Toolkit
+    runs-on: ubuntu-latest
+    needs: [determine_toolkit_release, build_toolkit]
+    if: >-
+      always() && !cancelled() &&
+      needs.build_toolkit.result == 'success'
+    permissions:
+      contents: write
+      # Marketplace trusted publishing uses the OIDC token of this job.
+      id-token: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Download artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+          path: ./vsix
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+
+      - name: Install locked publishing tool
+        working-directory: extensions/vscode
+        run: npm ci --ignore-scripts
+
+      # Toolkit 1.x downloads the latest LSP, so its users need Toolkit 2 from the Marketplace.
+      # The publication runs before the tag, so a later push retries it after a failure.
+      - name: Publish to VS Code Marketplace
+        shell: bash
+        run: |
+          VSIX_PATH=$(ls -1 "$PWD"/vsix/*.vsix | head -n 1)
+          echo "Publishing $VSIX_PATH"
+          npm exec --offline --prefix extensions/vscode -- vsce publish --oidc --skip-duplicate --packagePath "$VSIX_PATH"
+
+      - name: Create and push tag
+        run: |
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor }}@users.noreply.github.com"
+          git tag -a "${{ needs.determine_toolkit_release.outputs.NEW_TAG }}" -m "VS Code extension release ${{ needs.determine_toolkit_release.outputs.NEW_TAG }}"
+          git push origin "${{ needs.determine_toolkit_release.outputs.NEW_TAG }}"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ needs.determine_toolkit_release.outputs.NEW_TAG }}
+          files: ./vsix/*.vsix
+          body: "Release of GrimoireCSS VS Code extension v${{ needs.determine_toolkit_release.outputs.EXT_VERSION }}"
+          draft: false
+          prerelease: false
+          make_latest: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

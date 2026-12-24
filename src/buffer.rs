@@ -1,16 +1,12 @@
-//! Message buffering system for collecting output messages.
-//!
-//! This module provides message buffering using a global static buffer.
-//! Use this to collect messages during processing that need to be displayed later.
+//! Each thread collects messages independently. A session operation isolates its messages from the caller.
 
 use std::cell::RefCell;
 
-// Global message buffer for storing log outputs
 thread_local! {
     static MESSAGE_BUFFER: RefCell<Vec<String>> = RefCell::new(Vec::with_capacity(12));
 }
 
-/// Adds a message to the global buffer instead of printing immediately.
+/// Queues a message on the calling thread.
 pub fn add_message(msg: String) {
     MESSAGE_BUFFER.with(|buffer| buffer.borrow_mut().push(msg));
 }
@@ -18,6 +14,30 @@ pub fn add_message(msg: String) {
 /// Reads and returns all saved messages from the buffer.
 pub fn read_messages() -> Vec<String> {
     MESSAGE_BUFFER.with(|buffer| buffer.borrow().clone())
+}
+
+/// Isolate one session operation from the caller's pre-existing UI messages.
+/// No allocation is needed until the engine actually emits a message.
+pub(crate) struct MessageScope {
+    previous: Option<Vec<String>>,
+}
+impl MessageScope {
+    pub(crate) fn new() -> Self {
+        let previous = MESSAGE_BUFFER.with(|buffer| std::mem::take(&mut *buffer.borrow_mut()));
+        Self {
+            previous: Some(previous),
+        }
+    }
+    pub(crate) fn finish(self) -> Vec<String> {
+        MESSAGE_BUFFER.with(|buffer| std::mem::take(&mut *buffer.borrow_mut()))
+    }
+}
+impl Drop for MessageScope {
+    fn drop(&mut self) {
+        MESSAGE_BUFFER.with(|buffer| {
+            *buffer.borrow_mut() = self.previous.take().expect("one message scope owner")
+        });
+    }
 }
 
 #[cfg(feature = "mcp")]

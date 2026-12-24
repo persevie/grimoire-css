@@ -1,0 +1,133 @@
+@import "tailwindcss" source(none);
+@source "./*.html";
+
+@custom-variant dark (&:where([data-theme="dark"] *));
+@custom-variant current (&[aria-current="page"]);
+
+/* Numeric fluid inputs are converted to px by the authored formulas below. */
+:root {
+  --brand: #245c46;
+  --fluid-start: 360;
+  --fluid-end: 1280;
+  --title-min: 42;
+  --title-max: 76;
+  --gutter-min: 20;
+  --gutter-max: 64;
+  --section-min: 40;
+  --section-max: 80;
+  --button-radius: 12px;
+  --paper: #f6f4ed;
+  --ink: #172e25;
+  --muted: #536158;
+  --surface: #ffffff;
+  --line: #d8dfd7;
+  /* Own CSS interpolation; Tailwind does not calculate these sizes at build time. */
+  --fluid-unit: calc((100vw - var(--fluid-start) * 1px) / (var(--fluid-end) - var(--fluid-start)));
+  --title-fluid: clamp(calc(var(--title-min) * 1px), calc(var(--title-min) * 1px + (var(--title-max) - var(--title-min)) * var(--fluid-unit)), calc(var(--title-max) * 1px));
+  --gutter-fluid: clamp(calc(var(--gutter-min) * 1px), calc(var(--gutter-min) * 1px + (var(--gutter-max) - var(--gutter-min)) * var(--fluid-unit)), calc(var(--gutter-max) * 1px));
+  --section-fluid: clamp(calc(var(--section-min) * 1px), calc(var(--section-min) * 1px + (var(--section-max) - var(--section-min)) * var(--fluid-unit)), calc(var(--section-max) * 1px));
+}
+[data-theme="dark"] {
+  --paper: #111c17;
+  --ink: #eef3eb;
+  --muted: #b3c2b8;
+  --surface: #1b2b22;
+  --line: #3c5144;
+}
+
+@theme {
+  --font-sans: system-ui, sans-serif;
+  --font-serif: Georgia, serif;
+  --spacing: 4px;
+  --breakpoint-tablet: 768px;
+  --breakpoint-wide: 1000px;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+  --text-xs: 12px;
+  --text-xs--line-height: inherit;
+  --text-sm: 14px;
+  --text-sm--line-height: inherit;
+  --text-base: 16px;
+  --text-base--line-height: inherit;
+  --text-lg: 18px;
+  --text-lg--line-height: inherit;
+  --text-xl: 22px;
+  --text-xl--line-height: inherit;
+  --text-2xl: 28px;
+  --text-2xl--line-height: inherit;
+  --text-3xl: 36px;
+  --text-3xl--line-height: inherit;
+  --text-4xl: 48px;
+  --text-4xl--line-height: inherit;
+  --animate-reveal: fade-in 500ms ease-out both;
+  /* Authored keyframes, not a supplied Tailwind animation. */
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+
+@theme inline {
+  --color-brand: var(--brand);
+  /* Own native CSS color formulas; evaluated in the browser. */
+  --color-brand-hover: hsl(from var(--brand) h s calc(l - 8));
+  --color-brand-soft: color-mix(in srgb, var(--brand) 40%, white);
+  --color-tint: color-mix(in srgb, var(--brand) 8%, white);
+  --color-tint-dark: color-mix(in srgb, var(--brand) 18%, #101a17);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --radius-button: var(--button-radius);
+  --text-title: var(--title-fluid);
+  --spacing-gutter: var(--gutter-fluid);
+  --spacing-section: var(--section-fluid);
+}
+
+/* Composition contains utilities, not raw component declarations. */
+@utility page {
+  @apply font-sans text-base leading-[1.6] bg-paper text-ink min-w-0;
+}
+@utility shell {
+  @apply w-full max-w-[1440px] mx-auto px-gutter;
+}
+@utility section {
+  @apply py-section;
+}
+@utility title {
+  @apply font-serif font-normal text-title leading-[1.05] tracking-[-0.045em] text-balance;
+}
+@utility eyebrow {
+  @apply text-xs font-[650] tracking-[0.12em] uppercase text-muted;
+}
+@utility focusable {
+  @apply outline-2 outline-solid outline-transparent outline-offset-4 focus-visible:outline-brand dark:focus-visible:outline-ink;
+}
+@utility button {
+  @apply focusable inline-flex items-center justify-center gap-2 min-h-12 py-3 px-5 rounded-button text-sm font-semibold no-underline cursor-pointer transition-[background-color,color] duration-[160ms] ease-[ease] motion-reduce:transition-none;
+}
+@utility primary {
+  @apply button bg-brand text-white hover:bg-brand-hover;
+}
+@utility secondary {
+  @apply button border border-line bg-surface text-ink hover:bg-paper;
+}
+@utility card {
+  @apply p-6 border border-line rounded-card;
+}
+@utility tinted {
+  @apply bg-tint dark:bg-tint-dark;
+}
+@utility badge {
+  @apply inline-flex items-center gap-2 py-1 px-3 rounded-pill text-xs font-semibold text-brand bg-brand/12;
+}
+@utility nav-link {
+  @apply focusable text-sm text-muted no-underline py-2 hover:text-ink current:text-ink current:underline current:underline-offset-[6px];
+}
+@utility field {
+  @apply focusable block w-full min-h-12 py-3 px-4 border border-line rounded-button bg-surface text-ink;
+}
+@utility reveal {
+  @apply animate-reveal motion-reduce:animate-none;
+}

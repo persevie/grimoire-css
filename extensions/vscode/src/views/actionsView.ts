@@ -5,7 +5,6 @@ import type { Logger } from '../utils/log';
 type CommandId =
   | 'persevie.grimoirecss-vscode.init'
   | 'persevie.grimoirecss-vscode.build'
-  | 'persevie.grimoirecss-vscode.shorten'
   | 'persevie.grimoirecss-vscode.refresh'
   | 'persevie.grimoirecss-vscode.openSettings'
   | 'persevie.grimoirecss-vscode.openConfig'
@@ -104,12 +103,7 @@ export class ActionsViewProvider implements vscode.WebviewViewProvider {
       { label: 'Build', command: 'persevie.grimoirecss-vscode.build' as const },
     ];
 
-    const buildRowSecondaryButtons = [
-      {
-        label: 'Shorten',
-        command: 'persevie.grimoirecss-vscode.shorten' as const,
-      },
-    ];
+    const buildRowSecondaryButtons: { label: string; command: CommandId }[] = [];
 
     const secondaryButtons = [
       // Init is only meaningful before config exists.
@@ -197,7 +191,6 @@ export class ActionsViewProvider implements vscode.WebviewViewProvider {
 
     return {
       build: icon('build.svg'),
-      shorten: icon('shorten.svg'),
       init: icon('init.svg'),
       refresh: icon('refresh.svg'),
       settings: icon('settings.svg'),
@@ -216,7 +209,6 @@ function isAllowedCommand(command: string): command is CommandId {
   return (
     command === 'persevie.grimoirecss-vscode.init' ||
     command === 'persevie.grimoirecss-vscode.build' ||
-    command === 'persevie.grimoirecss-vscode.shorten' ||
     command === 'persevie.grimoirecss-vscode.refresh' ||
     command === 'persevie.grimoirecss-vscode.openSettings' ||
     command === 'persevie.grimoirecss-vscode.openConfig' ||
@@ -254,8 +246,6 @@ function iconForCommand(icons: Record<string, string>, command: CommandId): stri
   switch (command) {
     case 'persevie.grimoirecss-vscode.build':
       return icons.build;
-    case 'persevie.grimoirecss-vscode.shorten':
-      return icons.shorten;
     case 'persevie.grimoirecss-vscode.init':
       return icons.init;
     case 'persevie.grimoirecss-vscode.refresh':

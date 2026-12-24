@@ -6,12 +6,12 @@ use tempfile::tempdir;
 #[test]
 fn css_comments_do_not_change_scroll_value_validation_or_builds() {
     for (spell, expected_css) in [
-        ("color=red/*don't-change*/", "color:red"),
-        ("color=red/*\"*/", "color:red"),
-        ("width=calc(10px/*)*/_+_2px)", "width:12px"),
-        ("content='/*'", "content:\"/*\""),
+        ("color:red/*don't-change*/", "color:red"),
+        ("color:red/*\"*/", "color:red"),
+        ("width:calc(10px/*)*/_+_2px)", "width:12px"),
+        ("content:'/*'", "content:\"/*\""),
         (
-            "background-image=url(https://example.test/icons/*)",
+            "background-image:url(https://example.test/icons/*)",
             "icons/*",
         ),
     ] {
@@ -25,10 +25,10 @@ fn css_comments_do_not_change_scroll_value_validation_or_builds() {
 #[test]
 fn comments_cannot_hide_unclosed_strings_or_parentheses() {
     for (spell, message) in [
-        ("content='/*comment*/", "unclosed quoted string"),
-        ("content=\"/*comment*/", "unclosed quoted string"),
-        ("width=calc(10px/*)*/", "unclosed '('"),
-        ("width=10px/*(*/)", "unexpected ')'"),
+        ("content:'/*comment*/", "unclosed quoted string"),
+        ("content:\"/*comment*/", "unclosed quoted string"),
+        ("width:calc(10px/*)*/", "unclosed '('"),
+        ("width:10px/*(*/)", "unexpected ')'"),
     ] {
         let error = Spell::new(spell, &HashSet::new(), &None, (0, spell.len()), None)
             .unwrap_err()
@@ -43,8 +43,8 @@ fn build_scroll(spell: &str, cli: bool) -> String {
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     fs::write(root.path().join("index.html"), "<div class=\"card\"></div>").unwrap();
     fs::write(&config_path, serde_json::to_vec(&json!({
-    "version": env!("CARGO_PKG_VERSION"),
-    "projects": [{"projectName":"main", "inputPaths":["index.html"], "outputDirPath":"dist", "singleOutputFileName":"main.css"}],
+    "optimize": true,
+    "projects": [{"projectName":"main", "inputPaths":["index.html"], "output":"dist/main.css"}],
     "scrolls": [{"name":"card", "spells":[spell]}]
 })).unwrap()).unwrap();
     if cli {
@@ -67,15 +67,15 @@ fn build_scroll(spell: &str, cli: bool) -> String {
 #[test]
 fn comments_in_focus_and_media_prefixes_preserve_generated_rules() {
     for (spell, expected) in [
-        ("{/*don't*/_p}color=red", ".card p{color:red}"),
-        ("{/*(*/_p}color=red", ".card p{color:red}"),
-        ("{/*\"__={[(*/_p}color=red", ".card p{color:red}"),
+        ("{/*don't*/_p}color:red", ".card p{color:red}"),
+        ("{/*(*/_p}color:red", ".card p{color:red}"),
+        ("{/*\"__={[(*/_p}color:red", ".card p{color:red}"),
         (
-            "(min-width:600px)/*don't*/__color=red",
+            "(min-width:600px)/*don't*/__color:red",
             "@media (width>=600px){.card{color:red}}",
         ),
         (
-            "(min-width:600px)/*\"__={[(*/__{_p}color=red",
+            "(min-width:600px)/*\"__={[(*/__{_p}color:red",
             "@media (width>=600px){.card p{color:red}}",
         ),
     ] {
@@ -87,11 +87,11 @@ fn comments_in_focus_and_media_prefixes_preserve_generated_rules() {
 
 #[test]
 fn comment_markers_in_quoted_prefix_data_remain_literal() {
-    let spell = r#"{[data-note="/*'__={[("]}color=red"#;
+    let spell = r#"{[data-note="/*'__={[("]}color:red"#;
     let parsed = Spell::new(spell, &HashSet::new(), &None, (0, spell.len()), None)
         .unwrap()
         .unwrap();
-    assert_eq!(parsed.focus(), r#"[data-note="/*'__={[("]"#);
+    assert_eq!(parsed.clause(), r#"[data-note="/*'__={[("]"#);
     assert_eq!(parsed.component(), "color");
     assert_eq!(parsed.component_target(), "red");
     for cli in [false, true] {

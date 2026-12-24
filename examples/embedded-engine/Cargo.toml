@@ -1,0 +1,21 @@
+[package]
+name = "grimoire-embedded-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[workspace]
+
+[dependencies]
+grimoire_css_lib = { package = "grimoire_css", path = "../..", version = "=2.0.0", default-features = false }
+
+[features]
+analyzer = ["grimoire_css_lib/analyzer"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1

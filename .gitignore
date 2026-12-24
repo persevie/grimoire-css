@@ -21,14 +21,4 @@ extensions/vscode/dist
 extensions/vscode/.vscode-test
 extensions/vscode/*.vsix
 
-# benchmark
-benchmark/input
-benchmark/grimoire_css_output
-benchmark/tailwind_css_output
-benchmark/node_modules
-
 test_app
-
-# repro artifacts
-repro/**/.browserslistrc
-repro/**/*.css

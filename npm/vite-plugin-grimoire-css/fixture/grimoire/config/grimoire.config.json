@@ -1,0 +1,18 @@
+{
+  "projects": [
+    {
+      "projectName": "fixture",
+      "inputPaths": ["src/**/*.js"],
+      "output": "src/grimoire.css"
+    }
+  ],
+  "shared": [
+    {
+      "output": "public/css/base.css",
+      "styles": ["grimoire/base.css"]
+    }
+  ],
+  "variables": {
+    "accent": "#3b5bdb"
+  }
+}

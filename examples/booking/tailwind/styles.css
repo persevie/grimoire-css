@@ -1,0 +1,64 @@
+@import "tailwindcss" source(none);
+@source "./index.html";
+@source "./fragments.txt";
+@custom-variant dark (&:where([data-theme="dark"] *));
+@custom-variant selected (&[aria-pressed="true"]);
+:root {
+  --brand: #245c46;
+  --paper: #f7f7f2;
+  --panel: #ffffff;
+  --ink: #192b23;
+  --muted: #59655e;
+  --line: #d9dfd9;
+  --success-ink: #1b5437;
+  --success-bg: #e8f4eb;
+  /* Authored color derivations; evaluated by the browser. */
+  --accent: var(--brand);
+  --surface: color-mix(in srgb, var(--brand) 6%, white);
+  --selected: color-mix(in srgb, var(--brand) 12%, white);
+  --edge: color-mix(in srgb, var(--brand) 32%, white);
+  --hover: hsl(from var(--brand) h s calc(l - 8));
+  --accent-text: var(--brand);
+  --shadow: rgb(from var(--brand) r g b / .12);
+  --disabled-edge: hsl(from var(--brand) h calc(s - 25) l);
+  /* Own fluid interpolation, matching the fixed contract. */
+  --gutter: clamp(20px, calc(20px + (100vw - 360px) * 28 / 920), 48px);
+  --heading: clamp(40px, calc(40px + (100vw - 360px) * 24 / 920), 64px);
+}
+[data-theme="dark"] {
+  --paper: #101a17;
+  --panel: #192721;
+  --ink: #f0f4ee;
+  --muted: #b8c7bd;
+  --line: #45574d;
+  --success-ink: #b5edc7;
+  --success-bg: #1a3c29;
+  --surface: color-mix(in srgb, var(--brand) 18%, #101a17);
+  --selected: color-mix(in srgb, var(--brand) 45%, #101a17);
+  --edge: color-mix(in srgb, var(--brand) 65%, white);
+  --accent-text: hsl(from var(--brand) h s calc(l + 45));
+}
+@theme { --breakpoint-wide: 900px; }
+@theme inline {
+  --color-paper: var(--paper); --color-panel: var(--panel);
+  --color-ink: var(--ink); --color-muted: var(--muted); --color-line: var(--line);
+  --color-accent: var(--accent); --color-surface: var(--surface);
+  --color-selected: var(--selected); --color-edge: var(--edge);
+  --color-hover: var(--hover); --color-accent-text: var(--accent-text);
+  --color-disabled-edge: var(--disabled-edge);
+  --color-success-ink: var(--success-ink); --color-success-bg: var(--success-bg);
+  --spacing-gutter: var(--gutter); --text-heading: var(--heading);
+}
+@utility page { @apply m-0 font-[system-ui,sans-serif] leading-[1.5] text-ink bg-paper; }
+@utility shell { @apply max-w-[1200px] mx-auto px-gutter; }
+@utility row { @apply flex items-center gap-3; }
+@utility eyebrow { @apply text-xs font-[650] tracking-[.12em] uppercase text-muted; }
+@utility heading { @apply font-[Georgia,serif] font-normal text-heading leading-[1.05] tracking-[-.035em]; }
+@utility card { @apply p-6 border border-line rounded-[20px] bg-panel; }
+@utility focusable { @apply outline-2 outline-solid outline-transparent outline-offset-4 focus-visible:outline-accent-text; }
+@utility button { @apply focusable inline-flex items-center justify-center min-h-12 px-5 py-3 rounded-[10px] text-sm font-[650] cursor-pointer transition-[background-color] duration-[160ms] ease-[ease] motion-reduce:transition-none; }
+@utility primary { @apply button bg-accent text-white border border-transparent hover:bg-hover; }
+@utility quiet { @apply button bg-panel text-ink border border-line hover:bg-surface; }
+@utility slot { @apply button bg-panel text-ink border border-edge selected:bg-selected selected:border-accent-text selected:text-accent-text [&:hover:not(:disabled)]:bg-selected disabled:border-disabled-edge disabled:text-muted disabled:cursor-not-allowed disabled:border-dashed; }
+@utility seat { @apply w-9 h-7 rounded-md bg-selected border border-edge; }
+@utility available { @apply inline-flex items-center gap-2 py-1.5 px-3 rounded-full text-xs font-[650] text-success-ink bg-success-bg; }

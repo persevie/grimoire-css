@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Forma — a calm workspace for creative teams. A Grimoire CSS demonstration.">
+    <title>Plans for your next chapter — Forma</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="dist/base.css">
+    <link rel="stylesheet" href="dist/site.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body class="page">
+    <header data-testid="site-header" class="shell padding-block:$space-5 border-bottom:1px_solid_$line">
+      <div class="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap gap:$space-4">
+        <a href="index.html" aria-label="Forma home" class="focusable display:flex;align-items:center gap:$space-2 font-size:$text-2xl font-weight:700 letter-spacing:-0.06em"><span aria-hidden="true" class="color:$brand">✳</span> forma</a>
+        <nav aria-label="Main navigation" class="display:flex;align-items:center gap:$space-5">
+          <a class="nav-link" href="index.html">Overview</a>
+          <a class="nav-link" href="pricing.html" aria-current="page">Plans</a>
+          <a class="nav-link" href="signup.html">Get started</a>
+        </nav>
+        <button type="button" data-testid="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false" class="secondary min-height:40px padding:$space-2_$space-3"><span aria-hidden="true" data-theme-icon>◐</span><span data-theme-label>Dark</span></button>
+      </div>
+    </header>
+    <main id="main" class="reveal">
+      <section data-testid="page-shell" class="shell section">
+        <div class="stack:$space-6 max-width:800px margin-inline:auto text-align:center">
+          <p class="eyebrow">A space that grows with you</p>
+          <h1 data-testid="page-title" class="title">Small beginnings.<br><em>Room to grow.</em></h1>
+          <p class="font-size:$text-lg color:$muted">Start with an idea. Choose more space when you need it.</p>
+          <div role="group" aria-label="Billing period" class="display:flex;justify-content:center;flex-wrap:wrap gap:$space-2">
+            <button type="button" data-period="monthly" aria-pressed="true" class="secondary {[aria-pressed=true]}background-color:$brand;color:$white">Monthly</button>
+            <button type="button" data-period="annual" aria-pressed="false" class="secondary {[aria-pressed=true]}background-color:$brand;color:$white">Yearly · save up to 17%</button>
+          </div>
+        </div>
+        <div data-testid="pricing-grid" class="display:grid grid-template-columns:minmax(0,1fr) tablet__grid-template-columns:repeat(3,minmax(0,1fr)) gap:$space-5 margin-top:$space-12">
+          <article data-testid="shared-card" class="card background-color:$surface stack:$space-5 position:relative">
+            <div class="display:flex;justify-content:space-between;align-items:center gap:$space-2">
+              <h2 class="font-size:$text-xl font-weight:600">Solo</h2>
+            </div>
+            <p class="font-size:$text-sm color:$muted">A little space, all your own.</p>
+            <p class="font-family:Georgia,_serif font-size:$text-4xl line-height:1.1">$<span data-price="solo">0</span><span class="font-family:system-ui,_sans-serif font-size:$text-sm color:$muted"> / month</span></p>
+            <p class="font-size:$text-xs color:$muted" data-billing-note>Free, always</p>
+            <ul class="stack:$space-3 font-size:$text-sm padding-block:$space-4 border-top:1px_solid_$line">
+              <li><span aria-hidden="true">✓</span> 3 personal boards</li>
+              <li><span aria-hidden="true">✓</span> Notes, links and sketches</li>
+              <li><span aria-hidden="true">✓</span> A quiet place to begin</li>
+            </ul>
+            <a  class="secondary margin-top:auto" href="signup.html?plan=solo">Create a free space ↗</a>
+          </article>
+          <article data-testid="shared-card" class="card tinted stack:$space-5 position:relative">
+            <div class="display:flex;justify-content:space-between;align-items:center gap:$space-2">
+              <h2 class="font-size:$text-xl font-weight:600">Studio</h2>
+              <span class="badge:$brand {$dark}color:$ink">A little more room</span>
+            </div>
+            <p class="font-size:$text-sm color:$muted">For a small team with big ideas.</p>
+            <p class="font-family:Georgia,_serif font-size:$text-4xl line-height:1.1">$<span data-price="studio">18</span><span class="font-family:system-ui,_sans-serif font-size:$text-sm color:$muted"> / month</span></p>
+            <p class="font-size:$text-xs color:$muted" data-billing-note>Per person · billed monthly</p>
+            <ul class="stack:$space-3 font-size:$text-sm padding-block:$space-4 border-top:1px_solid_$line">
+              <li><span aria-hidden="true">✓</span> Unlimited shared boards</li>
+              <li><span aria-hidden="true">✓</span> Guest collaborators</li>
+              <li><span aria-hidden="true">✓</span> Project milestones</li>
+            </ul>
+            <a data-testid="primary-action" class="primary margin-top:auto" href="signup.html?plan=studio">Start your studio ↗</a>
+          </article>
+          <article data-testid="shared-card" class="card background-color:$surface stack:$space-5 position:relative">
+            <div class="display:flex;justify-content:space-between;align-items:center gap:$space-2">
+              <h2 class="font-size:$text-xl font-weight:600">Collective</h2>
+            </div>
+            <p class="font-size:$text-sm color:$muted">Room for every part of the picture.</p>
+            <p class="font-family:Georgia,_serif font-size:$text-4xl line-height:1.1">$<span data-price="collective">32</span><span class="font-family:system-ui,_sans-serif font-size:$text-sm color:$muted"> / month</span></p>
+            <p class="font-size:$text-xs color:$muted" data-billing-note>Per person · billed monthly</p>
+            <ul class="stack:$space-3 font-size:$text-sm padding-block:$space-4 border-top:1px_solid_$line">
+              <li><span aria-hidden="true">✓</span> Everything in Studio</li>
+              <li><span aria-hidden="true">✓</span> Multiple team spaces</li>
+              <li><span aria-hidden="true">✓</span> Shared project library</li>
+            </ul>
+            <a  class="secondary margin-top:auto" href="signup.html?plan=collective">Bring your team ↗</a>
+          </article>
+        </div>
+        <div data-testid="brand-surface" class="tinted card margin-top:$space-6 display:flex;justify-content:space-between;flex-wrap:wrap gap:$space-4">
+          <p class="font-size:$text-sm">Every plan includes light and dark themes, and space to think.</p>
+          <a class="nav-link" href="signup.html">Find your starting point ↗</a>
+        </div>
+      </section>
+      <section class="shell padding-bottom:$space-16">
+        <div class="max-width:800px margin-inline:auto">
+          <h2 class="font-family:Georgia,_serif font-size:$text-3xl margin-bottom:$space-6">A few things you might wonder.</h2>
+          <details class="padding-block:$space-5 border-top:1px_solid_$line">
+            <summary class="focusable cursor:pointer font-weight:600">Can I start on my own?
+            </summary>
+            <p class="margin-top:$space-3 color:$muted">Yes. Solo is designed for personal projects. Choose Studio when you want to invite collaborators.</p>
+          </details>
+          <details class="padding-block:$space-5 border-top:1px_solid_$line">
+            <summary class="focusable cursor:pointer font-weight:600">What happens when my team grows?
+            </summary>
+            <p class="margin-top:$space-3 color:$muted">Choose Collective for multiple team spaces and a shared project library.</p>
+          </details>
+          <details class="padding-block:$space-5 border-top:1px_solid_$line">
+            <summary class="focusable cursor:pointer font-weight:600">Is this a live service?
+            </summary>
+            <p class="margin-top:$space-3 color:$muted">Forma is a demonstration built with Grimoire CSS. The form works locally; it creates no account and sends no data.</p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer data-testid="site-footer" class="shell padding-block:$space-8 border-top:1px_solid_$line">
+      <div class="display:flex;justify-content:space-between;flex-wrap:wrap gap:$space-4 font-size:$text-sm color:$muted">
+        <p>forma <span aria-hidden="true">/</span> Space for the work that matters.</p>
+        <p>A fictional product · Built with Grimoire CSS</p>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,282 @@
+/* Shared editor chrome is application UI, excluded from either site's CSS claim. */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #eeeee8;
+  color: #25342c;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+a {
+  color: inherit;
+}
+.top {
+  height: 76px;
+  border-bottom: 1px solid #d6d9d0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 32px;
+  gap: 20px;
+  background: #f8f8f2;
+}
+.wordmark {
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: -1.5px;
+  text-decoration: none;
+}
+.wordmark span {
+  font-size: 12px;
+  letter-spacing: 1px;
+  font-weight: 400;
+  margin-left: 10px;
+}
+.top-note,
+.eyebrow {
+  font-size: 10px;
+  letter-spacing: 2px;
+  font-weight: 650;
+}
+.top > a:last-child {
+  font-size: 12px;
+  text-underline-offset: 4px;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  min-height: calc(100vh - 76px);
+}
+aside {
+  padding: 32px 28px;
+  background: #f8f8f2;
+  border-right: 1px solid #d6d9d0;
+}
+h1 {
+  font:
+    38px/1.06 Georgia,
+    serif;
+  letter-spacing: -1.4px;
+  margin: 20px 0;
+}
+.intro,
+.aside-note {
+  color: #647266;
+  font-size: 12px;
+}
+.intro {
+  margin-bottom: 28px;
+}
+fieldset {
+  border: 0;
+  border-top: 1px solid #d6d9d0;
+  padding: 20px 0 8px;
+  margin: 24px 0 0;
+}
+legend {
+  padding-right: 12px;
+  font-size: 10px;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+}
+label {
+  display: block;
+  font-size: 12px;
+  margin: 0 0 16px;
+}
+input:not([type="checkbox"]),
+select {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid #bdc6b9;
+  border-radius: 6px;
+  padding: 10px;
+  background: #fff;
+  color: inherit;
+  font: 13px system-ui;
+}
+input[type="range"] {
+  padding: 0;
+  accent-color: #245c46;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+}
+output {
+  float: right;
+  color: #647266;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.presets {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 20px;
+}
+.presets button {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--swatch);
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #bdc6b9;
+}
+.canvas {
+  padding: 28px;
+  min-width: 0;
+}
+.preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.preview-toolbar i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #478452;
+  margin-right: 5px;
+}
+.preview-toolbar button {
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  padding: 7px 12px;
+}
+.preview-toolbar button[aria-pressed="true"] {
+  background: #fff;
+  border-radius: 5px;
+  box-shadow: 0 1px 4px #0001;
+}
+.frame-wrap {
+  height: 720px;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  border-radius: 8px;
+  background: #dfe3d9;
+  padding: 0;
+  box-shadow: 0 12px 35px #182a2012;
+}
+iframe {
+  border: 0;
+  background: white;
+  width: 100%;
+  height: 100%;
+  transition: width 0.15s;
+}
+iframe.mobile {
+  width: 390px;
+  max-width: 100%;
+}
+.statusbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: #647266;
+  margin: 16px 0;
+}
+#palette {
+  display: flex;
+  gap: 5px;
+}
+#palette i {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid #0002;
+}
+details {
+  font-size: 11px;
+  color: #647266;
+  margin-top: 20px;
+}
+summary {
+  cursor: pointer;
+}
+pre {
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 10px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+:focus-visible {
+  outline: 2px solid #245c46;
+  outline-offset: 3px;
+}
+[data-error="true"] {
+  color: #a43723;
+}
+@media (max-width: 900px) {
+  .workspace {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  aside {
+    padding: 24px 18px;
+  }
+  .canvas {
+    padding: 16px;
+  }
+  .top-note,
+  #location-name {
+    display: none;
+  }
+}
+@media (max-width: 650px) {
+  .workspace {
+    display: block;
+  }
+  .top {
+    padding: 0 18px;
+  }
+  .canvas {
+    padding: 12px;
+  }
+  aside {
+    border-right: 0;
+  }
+  form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  fieldset {
+    min-width: 0;
+  }
+  .frame-wrap {
+    height: 680px;
+  }
+  .preview-toolbar {
+    gap: 5px;
+  }
+  h1 br {
+    display: none;
+  }
+  .intro,
+  .aside-note {
+    display: none;
+  }
+}

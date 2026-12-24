@@ -1,0 +1,21 @@
+{
+  "name": "browser-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node serve.mjs",
+    "check": "node check.mjs",
+    "check:processing": "node processing-check.mjs"
+  },
+  "dependencies": {
+    "browserslist": "4.29.5",
+    "caniuse-lite": "1.0.30001819",
+    "culori": "4.0.2",
+    "lightningcss-wasm": "1.32.0",
+    "tailwindcss": "4.3.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

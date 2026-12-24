@@ -1,0 +1,16 @@
+{
+  "name": "grimoire-css-npm-development",
+  "private": true,
+  "description": "Development tools and tests of the npm packages of Grimoire CSS. It is not published.",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/packages.test.mjs test/release.test.mjs test/plugin.test.mjs"
+  },
+  "devDependencies": {
+    "vite7": "npm:vite@7.3.8",
+    "vite8": "npm:vite@8.4.4"
+  }
+}

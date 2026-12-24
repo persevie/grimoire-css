@@ -16,3 +16,7 @@ biome.json
 tsconfig.json
 esbuild.mjs
 package-lock.json
+
+# Authoring inputs and ownership state are not extension runtime resources.
+grimoire/**
+.browserslistrc

@@ -1,0 +1,43 @@
+{
+  "name": "@persevie/grimoire-css",
+  "version": "2.0.0",
+  "private": true,
+  "description": "The Grimoire CSS command line tool for npm projects: the native grimoire_css binary, without an install script.",
+  "keywords": [
+    "css",
+    "css-compiler",
+    "grimoire-css",
+    "cli"
+  ],
+  "homepage": "https://github.com/persevie/grimoire-css",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/persevie/grimoire-css.git",
+    "directory": "npm/cli"
+  },
+  "license": "MIT",
+  "author": "Dmitrii Shatokhin <dmtrshatokhin@gmail.com>",
+  "bin": {
+    "grimoire_css": "bin.cjs"
+  },
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin.cjs",
+    "index.cjs",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

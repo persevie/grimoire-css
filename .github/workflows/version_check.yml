@@ -10,21 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Extract Branch Name
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
         run: |
-          echo "PR head ref: ${{ github.head_ref }}"
-          BRANCH_NAME="${{ github.head_ref }}"
+          echo "PR head ref: $BRANCH_NAME"
           echo "Branch Name: $BRANCH_NAME"
 
       - name: Determine Expected Version
         id: expected_version
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
         run: |
-          BRANCH_NAME="${{ github.head_ref }}"
           if [[ "$BRANCH_NAME" == rc/* ]]; then
             EXPECTED_VERSION="${BRANCH_NAME#rc/}"
-            echo "version=$EXPECTED_VERSION" >> $GITHUB_OUTPUT
+            echo "version=$EXPECTED_VERSION" >> "$GITHUB_OUTPUT"
           elif [[ "$BRANCH_NAME" == hotfix/* ]]; then
             git fetch --tags
             LATEST_TAG=$(git describe --tags $(git rev-list --tags --max-count=1))
@@ -38,7 +40,7 @@ jobs:
             PATCH="${VERSION_PARTS[2]}"
             PATCH=$((PATCH + 1))
             EXPECTED_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-            echo "version=$EXPECTED_VERSION" >> $GITHUB_OUTPUT
+            echo "version=$EXPECTED_VERSION" >> "$GITHUB_OUTPUT"
           else
             echo "Not an rc/* or hotfix/* branch. Skipping version check."
             exit 0
@@ -46,12 +48,14 @@ jobs:
 
       - name: Check Version Consistency
         if: steps.expected_version.outputs.version
+        env:
+          EXPECTED_VERSION: ${{ steps.expected_version.outputs.version }}
         run: |
           CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -n 1 | awk -F\" '{print $2}')
           echo "Version in Cargo.toml: $CARGO_VERSION"
-          echo "Expected version: ${{ steps.expected_version.outputs.version }}"
-          if [ "$CARGO_VERSION" != "${{ steps.expected_version.outputs.version }}" ]; then
-            echo "Version mismatch! Cargo.toml version ($CARGO_VERSION) does not match expected version (${{ steps.expected_version.outputs.version }})."
+          echo "Expected version: $EXPECTED_VERSION"
+          if [ "$CARGO_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "Version mismatch! Cargo.toml version ($CARGO_VERSION) does not match expected version ($EXPECTED_VERSION)."
             exit 1
           else
             echo "Version matches."

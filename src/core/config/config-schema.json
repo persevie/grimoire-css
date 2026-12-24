@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "GrimoireCSSConfigJSON",
-  "description": "Schema for the GrimoireCSS configuration file",
+  "title": "Grimoire CSS 2 configuration",
+  "description": "Configuration for Grimoire CSS 2.0.0. Version is engine metadata; inputs use the current static Spell/Scroll grammar.",
   "type": "object",
   "properties": {
     "$schema": {
@@ -12,14 +12,6 @@
       "description": "Reference to the JSON schema",
       "format": "uri",
       "default": "https://raw.githubusercontent.com/persevie/grimoire-css/main/src/core/config/config-schema.json"
-    },
-    "version": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "Grimoire CSS version that last wrote/validated this config (semver)",
-      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
     },
     "variables": {
       "type": [
@@ -34,6 +26,91 @@
         }
       },
       "additionalProperties": false
+    },
+    "properties": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "CSS property names that the engine does not list. A class with such a name before ':' is a spell.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "areas": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Names for areas. \"tablet\": \"(width>=900px)\" makes tablet__gap:8px a spell. A value is a media query, a media type, an at-rule or a chain of them with '__', written as in a spell ('_' for a space). A key sm, md, lg, xl or 2xl replaces the built-in width.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]*$": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "clauses": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Names for clauses. \"dark\": \"[data-theme=dark]_&\" makes {$dark}color:white a spell. A value is the text of a clause without braces. Text after the name is added to the value: {$dark:hover}.",
+      "patternProperties": {
+        "^[a-z][a-z0-9-]*$": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "tokens": {
+      "description": "The token mode. A color literal in any property and a length literal in padding, margin, gap, font-size and border-radius properties must come from \"variables\". \"warn\" gives a warning, \"error\" stops the build, \"off\" is the default.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "off",
+            "warn",
+            "error"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": [
+                "off",
+                "warn",
+                "error"
+              ]
+            },
+            "also": {
+              "type": "array",
+              "description": "More properties whose lengths are checked. A name that ends with * is a name start.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "except": {
+              "type": "array",
+              "description": "Properties that are not checked. A name that ends with * is a name start.",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "level"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "scrolls": {
       "type": [
@@ -72,12 +149,19 @@
         "$ref": "#/definitions/GrimoireConfigCriticalJSON"
       }
     },
+    "optimize": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Minify the CSS and rewrite it for browser targets on every build, as `build --optimize` does (default false). Targets come from .browserslistrc when it exists, otherwise Safari 16.4, Chrome 111 and Firefox 128."
+    },
     "lock": {
       "type": [
         "boolean",
         "null"
       ],
-      "description": "Optional flag indicating whether the GrimoireCSS configuration is locked"
+      "description": "Persist the current ownership manifest for identity-checked stale CSS cleanup across builds (default false). Legacy path-only manifests are incompatible. A live session still cleans its own unchanged outputs when false, without writing a lock."
     }
   },
   "required": [
@@ -139,7 +223,7 @@
       "properties": {
         "projectName": {
           "type": "string",
-          "description": "The name of the project, following the pattern `^[a-zA-Z0-9_-]+$`.",
+          "description": "The name of the project, following the pattern `^[a-zA-Z0-9_-]+$` (default `main`).",
           "pattern": "^[a-zA-Z0-9_-]+$"
         },
         "inputPaths": {
@@ -150,24 +234,20 @@
             "description": "A file path or glob pattern used to locate project files."
           }
         },
-        "outputDirPath": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Optional output directory path for the project's CSS"
+        "excludeImplicitInputs": {
+          "type": "boolean",
+          "description": "Skip hidden entries, node_modules, and symbolic links during implicit input discovery. Enabled by init --auto. Explicit paths and literal glob prefixes are still honored within the allowed root.",
+          "default": false
         },
-        "singleOutputFileName": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Optional file name for a single output file"
+        "output": {
+          "type": "string",
+          "description": "The CSS file of the project, for example `dist/styles.css`. A directory that ends with `/` writes one CSS file for each input.",
+          "minLength": 1
         }
       },
       "required": [
-        "projectName",
-        "inputPaths"
+        "inputPaths",
+        "output"
       ],
       "additionalProperties": false
     },
@@ -175,9 +255,9 @@
       "type": "object",
       "description": "Represents shared configuration across multiple projects",
       "properties": {
-        "outputPath": {
+        "output": {
           "type": "string",
-          "description": "Output path for the shared configuration"
+          "description": "The CSS file of this entry, for example `dist/base.css`."
         },
         "styles": {
           "type": [
@@ -189,19 +269,19 @@
             "type": "string"
           }
         },
-        "cssCustomProperties": {
+        "cssVariables": {
+          "$ref": "#/definitions/CssVariablesJSON"
+        },
+        "reset": {
           "type": [
-            "array",
+            "boolean",
             "null"
           ],
-          "description": "Optional list of CSS custom properties",
-          "items": {
-            "$ref": "#/definitions/CSSCustomPropertiesItemJSON"
-          }
+          "description": "Prepend Grimoire's built-in neutral reset (box-sizing: border-box on all elements, zero margins, block media, inherited form fonts) before this entry's custom properties and styles (default false)."
         }
       },
       "required": [
-        "outputPath"
+        "output"
       ],
       "additionalProperties": false
     },
@@ -227,15 +307,15 @@
             "type": "string"
           }
         },
-        "cssCustomProperties": {
+        "cssVariables": {
+          "$ref": "#/definitions/CssVariablesJSON"
+        },
+        "reset": {
           "type": [
-            "array",
+            "boolean",
             "null"
           ],
-          "description": "Optional list of CSS custom properties used in critical styles",
-          "items": {
-            "$ref": "#/definitions/CSSCustomPropertiesItemJSON"
-          }
+          "description": "Prepend Grimoire's built-in neutral reset (box-sizing: border-box on all elements, zero margins, block media, inherited form fonts) before this entry's custom properties and styles (default false)."
         }
       },
       "required": [
@@ -243,41 +323,25 @@
       ],
       "additionalProperties": false
     },
-    "CSSCustomPropertiesItemJSON": {
+    "CssVariablesJSON": {
       "type": "object",
-      "description": "Represents a custom CSS property item, including associated variables",
-      "properties": {
-        "element": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Optional DOM element associated with the CSS variables (e.g., `tag`, `class`, `id`, `:root`)"
-        },
-        "dataParam": {
-          "type": "string",
-          "description": "Parameter name used in the CSS configuration"
-        },
-        "dataValue": {
-          "type": "string",
-          "description": "Value corresponding to the data parameter"
-        },
-        "cssVariables": {
-          "type": "object",
-          "description": "A set of associated CSS variables and their values",
-          "patternProperties": {
-            "^[a-zA-Z0-9_-]+$": {
+      "description": "CSS variables by selector, in order: `{\":root\": {\"bg\": \"#fff\"}, \"[data-theme=dark]\": {\"bg\": \"#111\"}}` gives `:root {--bg: #fff;} [data-theme=dark] {--bg: #111;}`. A key that starts with `@` is an at-rule and holds selectors: `{\"@media (prefers-color-scheme: dark)\": {\":root\": {\"bg\": \"#111\"}}}`. A later rule wins over an earlier one of equal specificity.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "anyOf": [
+            {
               "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
             }
-          }
+          ]
         }
-      },
-      "required": [
-        "dataParam",
-        "dataValue",
-        "cssVariables"
-      ],
-      "additionalProperties": false
+      }
     }
   }
 }

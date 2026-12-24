@@ -1,9 +1,7 @@
-import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { access } from 'node:fs/promises';
 import * as path from 'node:path';
-import semver from 'semver';
 import * as vscode from 'vscode';
 import {
   LanguageClient,
@@ -16,6 +14,8 @@ import {
   type ConfigSummary,
   type DocumentSpellsArgs,
   type DocumentSpellsResult,
+  type DocumentTokenArgs,
+  type DocumentTokenResult,
   type DryCandidatesResult,
   type DryCreateScrollArgs,
   type EntityDetailsArgs,
@@ -29,12 +29,12 @@ import {
   type RefsResult,
   type StatsArgs,
 } from './commands';
+import { isCompatibleEngineVersion, type Release, selectLspAsset, verifyDigest } from './release';
 
 type FolderState = {
   folder: vscode.WorkspaceFolder;
   client: LanguageClient;
-  entityDetailsCache: Map<string, EntityDetailsResult>;
-  entityDetailsInflight: Map<string, Promise<EntityDetailsResult>>;
+  epoch: number;
   status: {
     checkRunning: boolean;
     lintRunning: boolean;
@@ -53,13 +53,31 @@ type FolderState = {
 
 export class LspManager implements vscode.Disposable {
   private readonly states = new Map<string, FolderState>();
+  private readonly starting = new Map<string, Promise<void>>();
+  private downloading?: Promise<string | undefined>;
+  private disposed = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly logger: Logger
-  ) {}
+  ) {
+    const changed = (document: vscode.TextDocument) => {
+      const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+      const state = folder ? this.states.get(folder.uri.toString()) : undefined;
+      if (state) {
+        state.epoch += 1;
+        state.cache = {};
+      }
+    };
+    context.subscriptions.push(
+      vscode.workspace.onDidOpenTextDocument(changed),
+      vscode.workspace.onDidChangeTextDocument((event) => changed(event.document)),
+      vscode.workspace.onDidCloseTextDocument(changed)
+    );
+  }
 
   dispose(): void {
+    this.disposed = true;
     for (const state of this.states.values()) {
       void state.client.stop();
       state.client.dispose();
@@ -82,48 +100,116 @@ export class LspManager implements vscode.Disposable {
 
   async ensureStarted(folder: vscode.WorkspaceFolder): Promise<void> {
     const key = folder.uri.toString();
+    if (this.disposed) throw new vscode.CancellationError();
     if (this.states.has(key)) return;
+    const pending = this.starting.get(key);
+    if (pending) return pending;
+    const startup = this.startFolder(folder).finally(() => this.starting.delete(key));
+    this.starting.set(key, startup);
+    return startup;
+  }
 
-    const serverPath = await this.resolveServerPath(folder);
-    if (!serverPath) {
-      throw new Error('Failed to resolve grimoire_css_lsp server path');
+  private async startFolder(folder: vscode.WorkspaceFolder): Promise<void> {
+    const key = folder.uri.toString();
+    const cfg = vscode.workspace.getConfiguration('grimoireCss');
+    const explicit = cfg.get<string | null>('lsp.path', null);
+    let client: LanguageClient | undefined;
+    if (explicit) {
+      if (!(await isExecutable(explicit))) {
+        throw new Error(`grimoireCss.lsp.path is set but not executable: ${explicit}`);
+      }
+      client = await this.startClient(folder, explicit);
+    } else {
+      let firstFailure: unknown;
+      for await (const serverPath of this.resolveServerPaths(folder)) {
+        try {
+          client = await this.startClient(folder, serverPath);
+          break;
+        } catch (error) {
+          if (this.disposed || error instanceof vscode.CancellationError) throw error;
+          firstFailure ??= error;
+          this.logger.info(`Skipping ${serverPath}: ${String(error)}`);
+        }
+      }
+      if (!client) {
+        throw (
+          firstFailure ??
+          new Error(
+            'No compatible grimoire_css_lsp found. Build it with `cargo build --features lsp --bin grimoire_css_lsp` or set grimoireCss.lsp.path.'
+          )
+        );
+      }
     }
 
+    this.states.set(key, {
+      folder,
+      client,
+      epoch: 0,
+      status: { checkRunning: false, lintRunning: false, dryRunning: false },
+      cache: {},
+    });
+  }
+
+  private async startClient(
+    folder: vscode.WorkspaceFolder,
+    serverPath: string
+  ): Promise<LanguageClient> {
+    if (this.disposed) throw new vscode.CancellationError();
     const serverOptions: ServerOptions = {
       command: serverPath,
       args: [],
       options: { cwd: folder.uri.fsPath },
     };
 
+    const outputChannel = vscode.window.createOutputChannel(
+      `Grimoire CSS Server (${folder.name})`,
+      {
+        log: true,
+      }
+    );
     const clientOptions: LanguageClientOptions = {
       workspaceFolder: folder,
       documentSelector: [{ scheme: 'file' }],
-      outputChannel: vscode.window.createOutputChannel(`Grimoire CSS Server (${folder.name})`),
+      outputChannel,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
     };
 
     const client = new LanguageClient('grimoirecss', 'GrimoireCSS', serverOptions, clientOptions);
 
     this.logger.info(`Starting LSP for ${folder.name} using ${serverPath}`);
-    this.context.subscriptions.push(client);
+    try {
+      await withTimeout(
+        client.start(),
+        30_000,
+        `Timed out starting grimoire_css_lsp for ${folder.name}. Check network/LSP logs or set grimoireCss.lsp.path.`
+      );
+      const initialized = client.initializeResult;
+      const version = initialized?.serverInfo?.version;
+      const parserApi = initialized?.capabilities.experimental?.grimoireCss?.parserApiVersion;
+      if (!isCompatibleEngineVersion(version) || parserApi !== 2) {
+        throw new Error(
+          `Incompatible Grimoire CSS LSP (${version ?? 'unknown version'}, parser API ${parserApi ?? 'missing'}). ` +
+            'Toolkit 2 requires engine 2.x with parser API 2. Build/install Grimoire CSS 2 and set grimoireCss.lsp.path to its grimoire_css_lsp executable.'
+        );
+      }
+      if (this.disposed) throw new vscode.CancellationError();
+    } catch (error) {
+      try {
+        await client.dispose();
+      } catch (stopError) {
+        this.logger.info(`Failed to stop rejected LSP for ${folder.name}: ${String(stopError)}`);
+      } finally {
+        outputChannel.dispose();
+      }
+      throw error;
+    }
 
-    await withTimeout(
-      client.start(),
-      30_000,
-      `Timed out starting grimoire_css_lsp for ${folder.name}. Check network/LSP logs or set grimoireCss.lsp.path.`
-    );
-
-    this.states.set(key, {
-      folder,
-      client,
-      entityDetailsCache: new Map(),
-      entityDetailsInflight: new Map(),
-      status: { checkRunning: false, lintRunning: false, dryRunning: false },
-      cache: {},
-    });
+    this.context.subscriptions.push(client, outputChannel);
+    return client;
   }
 
   async restartAll(): Promise<void> {
+    await Promise.allSettled(this.starting.values());
     const folders = this.getFolders();
 
     // Stop+dispose existing clients first.
@@ -161,8 +247,6 @@ export class LspManager implements vscode.Disposable {
 
   async refreshFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     const state = this.mustGetState(folder);
-    state.entityDetailsCache.clear();
-    state.entityDetailsInflight.clear();
     state.cache.configSummary = await this.configSummary(folder);
     state.cache.listScrolls = await this.listScrolls(folder);
     state.cache.listVars = await this.listVars(folder);
@@ -171,8 +255,6 @@ export class LspManager implements vscode.Disposable {
 
   async checkFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     const state = this.mustGetState(folder);
-    state.entityDetailsCache.clear();
-    state.entityDetailsInflight.clear();
     state.status.checkRunning = true;
     try {
       state.cache.lint = await this.lint(folder);
@@ -239,32 +321,26 @@ export class LspManager implements vscode.Disposable {
     folder: vscode.WorkspaceFolder,
     args: EntityDetailsArgs
   ): Promise<EntityDetailsResult> {
-    const state = this.mustGetState(folder);
-    const key = `${args.kind}:${args.name}`;
-
-    const cached = state.entityDetailsCache.get(key);
-    if (cached) return cached;
-
-    const inflight = state.entityDetailsInflight.get(key);
-    if (inflight) return await inflight;
-
-    const p = this.execute<EntityDetailsResult>(folder, 'grimoirecss.entityDetails', [args])
-      .then((res) => {
-        state.entityDetailsCache.set(key, res);
-        return res;
-      })
-      .finally(() => {
-        state.entityDetailsInflight.delete(key);
-      });
-
-    state.entityDetailsInflight.set(key, p);
-    return await p;
+    return this.execute<EntityDetailsResult>(folder, 'grimoirecss.entityDetails', [args]);
   }
 
   async getExplorerIndex(folder: vscode.WorkspaceFolder): Promise<ExplorerIndexResult> {
     const state = this.mustGetState(folder);
     if (!state.cache.explorerIndex) state.cache.explorerIndex = await this.explorerIndex(folder);
     return state.cache.explorerIndex;
+  }
+
+  async documentToken(
+    folder: vscode.WorkspaceFolder,
+    args: DocumentTokenArgs,
+    cancellation?: vscode.CancellationToken
+  ): Promise<DocumentTokenResult | null> {
+    return this.execute<DocumentTokenResult | null>(
+      folder,
+      'grimoirecss.tokenAt',
+      [args],
+      cancellation
+    );
   }
 
   async documentSpells(
@@ -317,7 +393,8 @@ export class LspManager implements vscode.Disposable {
   private async execute<T>(
     folder: vscode.WorkspaceFolder,
     command: string,
-    args: unknown[]
+    args: unknown[],
+    cancellation?: vscode.CancellationToken
   ): Promise<T> {
     const state = this.mustGetState(folder);
 
@@ -326,7 +403,15 @@ export class LspManager implements vscode.Disposable {
         .getConfiguration('grimoireCss')
         .get<number>('timeouts.executeCommandMs', 15000) ?? 15000;
 
-    return executeCommand<T>(state.client, command, args, timeoutMs);
+    const epoch = state.epoch;
+    const result = await executeCommand<T>(state.client, command, args, timeoutMs, cancellation);
+    if (
+      state.epoch !== epoch ||
+      this.states.get(folder.uri.toString()) !== state ||
+      cancellation?.isCancellationRequested
+    )
+      throw new vscode.CancellationError();
+    return result;
   }
 
   private mustGetState(folder: vscode.WorkspaceFolder): FolderState {
@@ -338,21 +423,20 @@ export class LspManager implements vscode.Disposable {
     return state;
   }
 
-  private async resolveServerPath(folder: vscode.WorkspaceFolder): Promise<string | undefined> {
+  private async *resolveServerPaths(folder: vscode.WorkspaceFolder): AsyncGenerator<string> {
     const cfg = vscode.workspace.getConfiguration('grimoireCss');
-
-    const explicit = cfg.get<string | null>('lsp.path', null);
-    if (explicit) {
-      const ok = await isExecutable(explicit);
-      if (!ok) {
-        void vscode.window.showErrorMessage(
-          `grimoireCss.lsp.path is set but not executable: ${explicit}`
-        );
-        return undefined;
-      }
-      return explicit;
+    const prefer = cfg.get<string>('lsp.prefer', 'auto');
+    const autoDownload = prefer !== 'local' && cfg.get<boolean>('lsp.autoDownload', true);
+    if (prefer === 'downloaded') {
+      yield* this.downloadedServerPaths(autoDownload);
+      yield* this.localServerPaths(folder);
+    } else {
+      yield* this.localServerPaths(folder);
+      yield* this.downloadedServerPaths(autoDownload);
     }
+  }
 
+  private async *localServerPaths(folder: vscode.WorkspaceFolder): AsyncGenerator<string> {
     const candidates: string[] = [];
     const exe = process.platform === 'win32' ? 'grimoire_css_lsp.exe' : 'grimoire_css_lsp';
 
@@ -387,105 +471,61 @@ export class LspManager implements vscode.Disposable {
       candidates.push(p);
     }
 
-    for (const p of candidates) {
-      if (await isExecutable(p)) {
-        await this.maybeWarnForOldLocalVersion(p);
-        return p;
-      }
+    for (const directory of (process.env.PATH ?? '').split(path.delimiter)) {
+      if (directory) candidates.push(path.resolve(directory, exe));
     }
 
-    // PATH
-    const pathCandidate = await canRunFromPath('grimoire_css_lsp');
-    if (pathCandidate) {
-      await this.maybeWarnForOldLocalVersion('grimoire_css_lsp');
-      return 'grimoire_css_lsp';
+    for (const p of new Set(candidates)) {
+      if (await isExecutable(p)) yield p;
     }
+  }
 
-    // Previously downloaded server.
+  private async *downloadedServerPaths(autoDownload: boolean): AsyncGenerator<string> {
     const downloadedPath = this.context.globalState.get<string>('grimoireCss.lsp.downloadedPath');
-    if (downloadedPath && (await isExecutable(downloadedPath))) {
-      return downloadedPath;
-    }
-
-    const autoDownload = cfg.get<boolean>('lsp.autoDownload', true);
-    if (!autoDownload) {
-      void vscode.window.showErrorMessage(
-        'No grimoire_css_lsp found. Build it with `cargo build --features lsp --bin grimoire_css_lsp` or set grimoireCss.lsp.path.'
-      );
-      return undefined;
-    }
-
-    const downloaded = await this.tryDownloadLatest(folder);
-    if (downloaded) return downloaded;
-
-    void vscode.window.showErrorMessage(
-      'Unable to auto-download grimoire_css_lsp (no compatible release asset found). Build it locally or set grimoireCss.lsp.path.'
+    const downloadedVersion = this.context.globalState.get<string>(
+      'grimoireCss.lsp.downloadedVersion'
     );
-
-    return undefined;
-  }
-
-  private async maybeWarnForOldLocalVersion(commandOrPath: string): Promise<void> {
-    const prefer = vscode.workspace
-      .getConfiguration('grimoireCss')
-      .get<string>('lsp.prefer', 'auto');
-    if (prefer === 'local') return;
-
-    const local = await tryGetVersion(commandOrPath);
-    const latest = await tryGetLatestReleaseVersion();
-
-    if (!local || !latest) return;
-
-    if (semver.valid(local) && semver.valid(latest) && semver.lt(local, latest)) {
-      const picked = await vscode.window.showInformationMessage(
-        `Local grimoire_css_lsp v${local} is older than latest release v${latest}.`,
-        'Use local anyway',
-        'Download latest',
-        'Always prefer local'
-      );
-
-      if (picked === 'Always prefer local') {
-        await vscode.workspace.getConfiguration('grimoireCss').update('lsp.prefer', 'local', true);
-      }
-
-      if (picked === 'Download latest') {
-        // Download is performed later if local missing; here we just set preference.
-        await vscode.workspace
-          .getConfiguration('grimoireCss')
-          .update('lsp.prefer', 'downloaded', true);
-      }
+    if (
+      downloadedPath &&
+      isCompatibleEngineVersion(downloadedVersion) &&
+      (await isExecutable(downloadedPath))
+    ) {
+      yield downloadedPath;
     }
+
+    if (!autoDownload) return;
+
+    this.downloading ??= this.tryDownloadLatest().finally(() => {
+      this.downloading = undefined;
+    });
+    const downloaded = await this.downloading.catch((error: unknown) => {
+      this.logger.info(`Failed to download Grimoire CSS LSP: ${String(error)}`);
+      return undefined;
+    });
+    if (downloaded) yield downloaded;
   }
 
-  private async tryDownloadLatest(_folder: vscode.WorkspaceFolder): Promise<string | undefined> {
-    const prefer = vscode.workspace
-      .getConfiguration('grimoireCss')
-      .get<string>('lsp.prefer', 'auto');
-    if (prefer === 'local') return undefined;
-
-    // Minimal first implementation: download a raw executable asset (or a .zip/.tar.gz we can extract via system tools).
+  private async tryDownloadLatest(): Promise<string | undefined> {
     const release = await fetchLatestRelease();
     if (!release) return undefined;
-
-    const platformArch = platformArchKey();
-    const asset = release.assets.find(
-      (a) => a.name.includes('grimoire_css_lsp') && a.name.includes(platformArch)
-    );
+    const asset = selectLspAsset(release, process.platform, process.arch);
     if (!asset) return undefined;
+
+    const bytes = await download(asset.browser_download_url);
+    verifyDigest(asset, bytes);
 
     const storageDir = this.context.globalStorageUri;
     await vscode.workspace.fs.createDirectory(storageDir);
+    const server = vscode.Uri.joinPath(
+      storageDir,
+      process.platform === 'win32' ? 'grimoire_css_lsp.exe' : 'grimoire_css_lsp'
+    );
+    await vscode.workspace.fs.writeFile(server, bytes);
+    if (process.platform !== 'win32') await fs.chmod(server.fsPath, 0o755);
 
-    const downloadUri = vscode.Uri.joinPath(storageDir, asset.name);
-    await downloadFile(asset.browser_download_url, downloadUri);
-
-    const outPath = await materializeExecutable(downloadUri, storageDir);
-    if (!outPath) return undefined;
-
-    await this.context.globalState.update('grimoireCss.lsp.downloadedPath', outPath);
+    await this.context.globalState.update('grimoireCss.lsp.downloadedPath', server.fsPath);
     await this.context.globalState.update('grimoireCss.lsp.downloadedVersion', release.tag_name);
-
-    return outPath;
+    return server.fsPath;
   }
 }
 
@@ -505,7 +545,7 @@ async function withTimeout<T>(p: Promise<T>, timeoutMs: number, message: string)
 async function isExecutable(p: string): Promise<boolean> {
   try {
     await access(p, fsConstants.X_OK);
-    return true;
+    return (await fs.stat(p)).isFile();
   } catch {
     return false;
   }
@@ -532,43 +572,7 @@ async function findUpTargetCandidates(
   return Array.from(new Set(results));
 }
 
-async function canRunFromPath(cmd: string): Promise<boolean> {
-  const v = await tryGetVersion(cmd);
-  return v !== undefined;
-}
-
-async function tryGetVersion(cmdOrPath: string): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    const child = spawn(cmdOrPath, ['--version'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let out = '';
-    child.stdout.on('data', (d) => {
-      out += String(d);
-    });
-    child.on('error', () => resolve(undefined));
-    child.on('close', (code) => {
-      if (code !== 0) return resolve(undefined);
-      // Expect: "grimoire_css_lsp 1.2.3" or just "1.2.3"
-      const m = out.trim().match(/(\d+\.\d+\.\d+)/);
-      resolve(m?.[1]);
-    });
-  });
-}
-
-async function tryGetLatestReleaseVersion(): Promise<string | undefined> {
-  const rel = await fetchLatestRelease();
-  if (!rel) return undefined;
-  const m = rel.tag_name.match(/v?(\d+\.\d+\.\d+)/);
-  return m?.[1];
-}
-
-type GithubRelease = {
-  tag_name: string;
-  assets: Array<{ name: string; browser_download_url: string }>;
-};
-
-async function fetchLatestRelease(): Promise<GithubRelease | undefined> {
+async function fetchLatestRelease(): Promise<Release | undefined> {
   try {
     const url = 'https://api.github.com/repos/persevie/grimoire-css/releases/latest';
     const res = await fetchWithTimeout(
@@ -581,7 +585,7 @@ async function fetchLatestRelease(): Promise<GithubRelease | undefined> {
       15_000
     );
     if (!res.ok) return undefined;
-    const json = (await res.json()) as GithubRelease;
+    const json = (await res.json()) as Release;
     if (!json?.tag_name) return undefined;
     return json;
   } catch {
@@ -589,19 +593,7 @@ async function fetchLatestRelease(): Promise<GithubRelease | undefined> {
   }
 }
 
-function platformArchKey(): string {
-  const platform = process.platform;
-  const arch = process.arch;
-
-  if (platform === 'darwin' && arch === 'arm64') return 'darwin-arm64';
-  if (platform === 'darwin' && arch === 'x64') return 'darwin-x64';
-  if (platform === 'linux' && arch === 'x64') return 'linux-x64';
-  if (platform === 'win32' && arch === 'x64') return 'win32-x64';
-
-  return `${platform}-${arch}`;
-}
-
-async function downloadFile(url: string, dest: vscode.Uri): Promise<void> {
+async function download(url: string): Promise<Uint8Array> {
   const res = await fetchWithTimeout(
     url,
     {
@@ -613,8 +605,7 @@ async function downloadFile(url: string, dest: vscode.Uri): Promise<void> {
   );
   if (!res.ok) throw new Error(`Download failed: ${res.status} ${res.statusText}`);
 
-  const buffer = Buffer.from(await res.arrayBuffer());
-  await vscode.workspace.fs.writeFile(dest, buffer);
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 async function fetchWithTimeout(
@@ -622,10 +613,6 @@ async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs: number
 ): Promise<Response> {
-  if (typeof fetch !== 'function') {
-    throw new Error('fetch() is not available in this VS Code runtime');
-  }
-
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -636,109 +623,4 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(id);
   }
-}
-
-async function materializeExecutable(
-  downloaded: vscode.Uri,
-  storageDir: vscode.Uri
-): Promise<string | undefined> {
-  const name = path.basename(downloaded.fsPath);
-
-  // If it's a raw executable.
-  const isRawExe =
-    name === 'grimoire_css_lsp' ||
-    name === 'grimoire_css_lsp.exe' ||
-    name.startsWith('grimoire_css_lsp-') ||
-    name.endsWith('.exe');
-
-  if (isRawExe) {
-    const finalUri = vscode.Uri.joinPath(
-      storageDir,
-      process.platform === 'win32' ? 'grimoire_css_lsp.exe' : 'grimoire_css_lsp'
-    );
-    await vscode.workspace.fs.copy(downloaded, finalUri, { overwrite: true });
-    if (process.platform !== 'win32') {
-      await fs.chmod(finalUri.fsPath, 0o755);
-    }
-    return finalUri.fsPath;
-  }
-
-  // Attempt to extract archives via system tools.
-  if (name.endsWith('.zip')) {
-    return extractZip(downloaded, storageDir);
-  }
-
-  if (name.endsWith('.tar.gz') || name.endsWith('.tgz')) {
-    return extractTarGz(downloaded, storageDir);
-  }
-
-  return undefined;
-}
-
-async function extractZip(zipPath: vscode.Uri, outDir: vscode.Uri): Promise<string | undefined> {
-  const _target = vscode.Uri.joinPath(outDir, 'grimoire_css_lsp');
-
-  if (process.platform === 'win32') {
-    // Best-effort: PowerShell Expand-Archive
-    await execProcess('powershell', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      `Expand-Archive -Force -Path "${zipPath.fsPath}" -DestinationPath "${outDir.fsPath}"`,
-    ]);
-  } else {
-    await execProcess('unzip', ['-o', zipPath.fsPath, '-d', outDir.fsPath]);
-  }
-
-  const exe = process.platform === 'win32' ? 'grimoire_css_lsp.exe' : 'grimoire_css_lsp';
-  const found = await findFileRecursively(outDir.fsPath, exe);
-  if (!found) return undefined;
-
-  const finalUri = vscode.Uri.joinPath(outDir, exe);
-  await vscode.workspace.fs.copy(vscode.Uri.file(found), finalUri, {
-    overwrite: true,
-  });
-  if (process.platform !== 'win32') {
-    await fs.chmod(finalUri.fsPath, 0o755);
-  }
-  return finalUri.fsPath;
-}
-
-async function extractTarGz(tarPath: vscode.Uri, outDir: vscode.Uri): Promise<string | undefined> {
-  await execProcess('tar', ['-xzf', tarPath.fsPath, '-C', outDir.fsPath]);
-  const exe = process.platform === 'win32' ? 'grimoire_css_lsp.exe' : 'grimoire_css_lsp';
-  const found = await findFileRecursively(outDir.fsPath, exe);
-  if (!found) return undefined;
-
-  const finalUri = vscode.Uri.joinPath(outDir, exe);
-  await vscode.workspace.fs.copy(vscode.Uri.file(found), finalUri, {
-    overwrite: true,
-  });
-  if (process.platform !== 'win32') {
-    await fs.chmod(finalUri.fsPath, 0o755);
-  }
-  return finalUri.fsPath;
-}
-
-async function findFileRecursively(root: string, fileName: string): Promise<string | undefined> {
-  const entries = await fs.readdir(root, { withFileTypes: true });
-  for (const e of entries) {
-    const full = path.join(root, e.name);
-    if (e.isFile() && e.name === fileName) return full;
-    if (e.isDirectory()) {
-      const nested = await findFileRecursively(full, fileName);
-      if (nested) return nested;
-    }
-  }
-  return undefined;
-}
-
-async function execProcess(cmd: string, args: string[]): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: 'ignore' });
-    child.on('error', reject);
-    child.on('close', (code) =>
-      code === 0 ? resolve() : reject(new Error(`${cmd} exited with ${code}`))
-    );
-  });
 }

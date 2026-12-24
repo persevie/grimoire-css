@@ -29,7 +29,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const lsp = new LspManager(context, logger);
   const editorHighlights = registerEditorHighlights(context, lsp, logger);
 
-  // CLI helpers (build/init/shorten). Run in an integrated terminal.
+  // CLI helpers (build/init). Run in an integrated terminal.
   // By default this invokes `grimoire_css` from PATH, but it can be overridden via settings
   // to avoid accidentally using a stale binary during extension development.
   let cliTerminal: vscode.Terminal | undefined;
@@ -153,7 +153,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     stats: 'persevie.grimoirecss-vscode.stats',
     build: 'persevie.grimoirecss-vscode.build',
     init: 'persevie.grimoirecss-vscode.init',
-    shorten: 'persevie.grimoirecss-vscode.shorten',
     toggleEditorHighlights: 'persevie.grimoirecss-vscode.toggleEditorHighlights',
     openSettings: 'persevie.grimoirecss-vscode.openSettings',
     openLocation: 'persevie.grimoirecss-vscode._openLocation',
@@ -266,16 +265,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
 
     await runCliInTerminal(folder, ['init']);
-  });
-
-  safeRegisterCommand(context, logger, commands.shorten, async () => {
-    const folder = getPreferredWorkspaceFolder();
-    if (!folder) {
-      void vscode.window.showWarningMessage('No GrimoireCSS workspace folder found.');
-      return;
-    }
-
-    await runCliInTerminal(folder, ['shorten']);
   });
 
   safeRegisterCommand(
@@ -614,7 +603,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   // Provide a single extension-side Show Details quick action. LSP actions are separately labeled.
-  context.subscriptions.push(registerShowDetailsCodeActions({ showDetails: commands.showDetails }));
+  context.subscriptions.push(
+    registerShowDetailsCodeActions(lsp, { showDetails: commands.showDetails })
+  );
 
   logger.info('GrimoireCSS extension activated.');
 }
@@ -879,12 +870,6 @@ function parseEntityToken(token: string): { kind: 'scroll' | 'var'; name: string
     const name = t.slice(1).trim();
     if (name.length === 0) return undefined;
     return { kind: 'var', name };
-  }
-
-  // Templated scroll invocation: g!scroll-name;
-  const templated = t.match(/^g!([A-Za-z0-9_\-.]+);$/);
-  if (templated) {
-    return { kind: 'scroll', name: templated[1] };
   }
 
   // Scroll names are plain tokens (no leading '.')
