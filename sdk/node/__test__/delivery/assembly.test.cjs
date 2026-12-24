@@ -12,7 +12,7 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gcss-assembly-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   for (const [name, target] of Object.entries(platforms)) {
-    const packageName = '@persevie/grimoire-css-js-' + name
+    const packageName = '@persevie/grimoire-css-sdk-' + name
     fs.mkdirSync(path.join(root, 'npm', name), { recursive: true })
     fs.mkdirSync(path.join(root, 'artifacts', name), { recursive: true })
     fs.writeFileSync(
@@ -29,13 +29,13 @@ function fixture(t) {
         target,
       }),
     )
-    fs.writeFileSync(path.join(root, 'artifacts', name, 'grimoire-css-js.' + name + '.node'), 'test-only payload')
+    fs.writeFileSync(path.join(root, 'artifacts', name, 'grimoire-css-sdk.' + name + '.node'), 'test-only payload')
   }
   for (const file of ['README.md', 'LICENSE', 'index.js']) fs.writeFileSync(path.join(root, file), file)
   fs.writeFileSync(
     path.join(root, 'package.json'),
     JSON.stringify({
-      name: '@persevie/grimoire-css-js',
+      name: '@persevie/grimoire-css-sdk',
       version: '3.0.0',
       private: true,
       files: ['index.js', 'engine-info.json'],
@@ -58,11 +58,11 @@ test('package assembly retains five target identities and rejects incomplete rel
   const published = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'package.json')))
   assert.equal(published.private, undefined)
   assert.deepEqual(published.optionalDependencies, {
-    '@persevie/grimoire-css-js-darwin-arm64': '3.0.0',
-    '@persevie/grimoire-css-js-darwin-x64': '3.0.0',
-    '@persevie/grimoire-css-js-linux-arm64-gnu': '3.0.0',
-    '@persevie/grimoire-css-js-linux-x64-gnu': '3.0.0',
-    '@persevie/grimoire-css-js-win32-x64-msvc': '3.0.0',
+    '@persevie/grimoire-css-sdk-darwin-arm64': '3.0.0',
+    '@persevie/grimoire-css-sdk-darwin-x64': '3.0.0',
+    '@persevie/grimoire-css-sdk-linux-arm64-gnu': '3.0.0',
+    '@persevie/grimoire-css-sdk-linux-x64-gnu': '3.0.0',
+    '@persevie/grimoire-css-sdk-win32-x64-msvc': '3.0.0',
   })
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).optionalDependencies, undefined)
   fs.rmSync(path.join(root, 'artifacts', 'win32-x64-msvc'), { recursive: true })
@@ -103,7 +103,7 @@ test('reject binaries of another SDK version', (t) => {
 test('reject a platform package of another version', (t) => {
   const root = fixture(t),
     p = path.join(root, 'npm', 'linux-x64-gnu', 'package.json')
-  fs.writeFileSync(p, JSON.stringify({ name: '@persevie/grimoire-css-js-linux-x64-gnu', version: '2.0.0' }))
+  fs.writeFileSync(p, JSON.stringify({ name: '@persevie/grimoire-css-sdk-linux-x64-gnu', version: '2.0.0' }))
   assert.throws(() => assemble(root, path.join(root, 'artifacts'), source, true), /Platform package version mismatch/)
   assert(!fs.existsSync(path.join(root, 'dist')))
 })

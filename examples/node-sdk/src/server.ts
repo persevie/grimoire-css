@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { getEngineInfo } from '@persevie/grimoire-css-js/engine';
+import { getEngineInfo } from '@persevie/grimoire-css-sdk/engine';
 import { isProjectId, isSourceId, isThemeId, projectIds } from './fixtures.ts';
 import { Project } from './project.ts';
 import { failure, PreviewError, status } from './errors.ts';

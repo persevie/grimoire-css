@@ -1,5 +1,5 @@
-import { isEngineError } from '@persevie/grimoire-css-js/engine';
-import type { InputState } from '@persevie/grimoire-css-js/engine';
+import { isEngineError } from '@persevie/grimoire-css-sdk/engine';
+import type { InputState } from '@persevie/grimoire-css-sdk/engine';
 
 export class PreviewError extends Error {
   readonly status: number;

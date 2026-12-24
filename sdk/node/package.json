@@ -1,10 +1,10 @@
 {
-  "name": "@persevie/grimoire-css-js",
+  "name": "@persevie/grimoire-css-sdk",
   "version": "3.0.0",
   "private": true,
   "description": "Node.js SDK for the Grimoire CSS engine: in-memory compile and sessions, disk build and init.",
   "main": "index.js",
-  "bin": "grimoire-css-js.js",
+  "bin": "grimoire-css-sdk.js",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/persevie/grimoire-css.git",
@@ -23,12 +23,12 @@
   "files": [
     "index.d.ts",
     "index.js",
-    "grimoire-css-js.js",
+    "grimoire-css-sdk.js",
     "engine",
     "engine-info.json"
   ],
   "napi": {
-    "binaryName": "grimoire-css-js",
+    "binaryName": "grimoire-css-sdk",
     "targets": [
       "x86_64-pc-windows-msvc",
       "x86_64-apple-darwin",

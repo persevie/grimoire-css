@@ -1,5 +1,5 @@
-import { createSession, isEngineError } from '@persevie/grimoire-css-js/engine';
-import type { BuildResult, Session } from '@persevie/grimoire-css-js/engine';
+import { createSession, isEngineError } from '@persevie/grimoire-css-sdk/engine';
+import type { BuildResult, Session } from '@persevie/grimoire-css-sdk/engine';
 import { copySources, initialSources, initialThemes, input, settings, sourceIds, sources, titles } from './fixtures.ts';
 import type { ProjectId, SourceId, Sources, ThemeId } from './fixtures.ts';
 import { failure, PreviewError } from './errors.ts';

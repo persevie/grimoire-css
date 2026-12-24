@@ -42,7 +42,7 @@ Release dates are set in the per-version entries. Older entries without an expli
 - Ownership manifests replace path-only cleanup. Builds stage outputs and replace each file atomically. Sessions remove unchanged owned CSS after deletion or rename in either lock mode. One-shot builds with `lock: false` leave old outputs in place.
 - The language server no longer contacts GitHub to check for new releases. VS Code Toolkit looks up releases itself.
 - The engine and VS Code Toolkit use 2.0.0. Toolkit requires engine 2.x, parser API 2 and VS Code 1.91 or later. Building from source requires Rust 1.100.1 or later.
-- JavaScript SDK 3.0.0 and its native packages require Node.js 24. SDK 2.0.0 uses the previous wrapper.
+- JavaScript SDK 3.0.0 and its native packages require Node.js 24. Its package is `@persevie/grimoire-css-sdk`; it replaces `@persevie/grimoire-css-js`, the previous wrapper.
 
 ### Removed
 

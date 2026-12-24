@@ -124,7 +124,7 @@ names this file, so keep the publication in it.
 
 ## Node SDK
 
-The SDK `@persevie/grimoire-css-js` and its five native packages are in
+The SDK `@persevie/grimoire-css-sdk` and its five native packages are in
 `sdk/node`. The SDK contains the engine of the same checkout.
 
 After the engine release, and on every later push to main while that release
@@ -184,7 +184,7 @@ of the twelve packages:
 - Engine: `@persevie/grimoire-css`, `@persevie/grimoire-css-darwin-arm64`,
   `-darwin-x64`, `-linux-x64`, `-win32-x64` and
   `@persevie/vite-plugin-grimoire-css`.
-- SDK: `@persevie/grimoire-css-js`, `@persevie/grimoire-css-js-darwin-arm64`,
+- SDK: `@persevie/grimoire-css-sdk`, `@persevie/grimoire-css-sdk-darwin-arm64`,
   `-darwin-x64`, `-linux-arm64-gnu`, `-linux-x64-gnu` and `-win32-x64-msvc`.
 
 On npmjs.com, open the settings of the package, Trusted publishing, GitHub
@@ -205,9 +205,10 @@ npm needs npm CLI 11.5.1 or later and Node.js 22.14 or later; the jobs use
 Node.js 24.22.2. The `repository` field of each package must name this
 repository.
 
-A new package gets its first version by hand: a maintainer assembles the
-packages, runs `npm publish DIRECTORY --access public` with two-factor
-authentication for the new package, then sets up its trusted publisher.
+npm accepts a trusted publisher only for a package that exists. For a new
+package, a maintainer first publishes a placeholder version `0.0.0` by hand with
+`npm publish DIRECTORY --access public` and two-factor authentication, then sets
+up its trusted publisher. The release workflow publishes the first real version.
 
 ## Local coverage
 
@@ -227,4 +228,4 @@ On each platform, check `cargo install`, `npm i -D @persevie/grimoire-css` with
 `npx @persevie/grimoire-css --version`, the downloaded CLI, LSP and MCP assets, the
 Toolkit server download, the Marketplace listing and the links of the migration
 guide, all against the released versions. For the SDK, install
-`@persevie/grimoire-css-js` and run `grimoire-css-js --version`.
+`@persevie/grimoire-css-sdk` and run `grimoire-css-sdk --version`.

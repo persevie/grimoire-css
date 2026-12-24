@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const sdk = require('@persevie/grimoire-css-js/engine')
+const sdk = require('@persevie/grimoire-css-sdk/engine')
 const native = require('../../index.js')
 const built = require('../../engine-info.json')
 const basic = (text = '"width:2px"') => ({ name: 'preview', sources: [{ id: 'Card.tsx', text }] })

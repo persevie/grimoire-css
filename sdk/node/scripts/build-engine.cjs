@@ -72,11 +72,11 @@ if (!check) {
   const target = process.env.CARGO_TARGET_DIR || path.join(root, 'target')
   const basename =
     process.platform === 'darwin'
-      ? 'libgrimoire_css_js.dylib'
+      ? 'libgrimoire_css_sdk.dylib'
       : process.platform === 'win32'
-        ? 'grimoire_css_js.dll'
-        : 'libgrimoire_css_js.so'
-  const binary = path.join(root, 'grimoire-css-js.' + platformName + '.node')
+        ? 'grimoire_css_sdk.dll'
+        : 'libgrimoire_css_sdk.so'
+  const binary = path.join(root, 'grimoire-css-sdk.' + platformName + '.node')
   fs.copyFileSync(path.join(target, debug ? 'debug' : 'release', basename), binary)
   const actual = require(binary).engineInfo()
   for (const [key, value] of Object.entries(info))

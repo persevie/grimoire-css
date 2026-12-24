@@ -40,7 +40,7 @@ function assemble(root, directory, source, all = false) {
     const platform = JSON.parse(fs.readFileSync(path.join(root, 'npm', name, 'package.json')))
     if (platform.name !== pkg.name + '-' + name || platform.version !== pkg.version)
       throw new Error('Platform package version mismatch: ' + name)
-    const binary = path.join(input, 'grimoire-css-js.' + name + '.node')
+    const binary = path.join(input, 'grimoire-css-sdk.' + name + '.node')
     if (!fs.statSync(binary).isFile() || fs.statSync(binary).size === 0)
       throw new Error('Missing native binary: ' + name)
     entries.push({ name, binary })

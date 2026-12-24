@@ -51,7 +51,7 @@ fs.writeFileSync(
   JSON.stringify({ name: 'gcss-package-verification', private: true, version: '0.0.0' }),
 )
 run('install', npm, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', ...archives])
-const installed = path.join(consumer, 'node_modules', '@persevie', 'grimoire-css-js')
+const installed = path.join(consumer, 'node_modules', '@persevie', 'grimoire-css-sdk')
 const published = JSON.parse(fs.readFileSync(path.join(installed, 'package.json')))
 assert.equal(published.version, pkg.version)
 assert.equal(published.private, undefined)
@@ -59,7 +59,7 @@ assert.deepEqual(
   published.optionalDependencies,
   Object.fromEntries(
     ['darwin-arm64', 'darwin-x64', 'linux-arm64-gnu', 'linux-x64-gnu', 'win32-x64-msvc'].map((p) => [
-      '@persevie/grimoire-css-js-' + p,
+      '@persevie/grimoire-css-sdk-' + p,
       pkg.version,
     ]),
   ),
@@ -74,7 +74,7 @@ run('installed-workers', process.execPath, [path.join(installed, '__test__', 'en
 fs.writeFileSync(
   path.join(consumer, 'esm.mjs'),
   String.raw`import assert from 'node:assert/strict';
-import {compile,createSession} from '@persevie/grimoire-css-js/engine';
+import {compile,createSession} from '@persevie/grimoire-css-sdk/engine';
 const input={name:'p',sources:[{id:'a',text:'"width:2px"'}]};
 assert.equal((await compile(input)).css, '.width\\:2px{width:2px}');
 const s=await createSession(input);try{assert.equal((await s.updateSource({id:'a',version:1,text:'"width:3px"'})).css,'.width\\:3px{width:3px}');}finally{await s.close();}
@@ -132,7 +132,7 @@ info.targets[triple].engineSourceHash = '0'.repeat(64)
 fs.writeFileSync(infoPath, JSON.stringify(info))
 run('mismatch', process.execPath, [
   '-e',
-  `const assert=require('node:assert/strict');const sdk=require('@persevie/grimoire-css-js/engine');sdk.compile({name:'p',sources:[]}).then(()=>{throw Error('accepted wrong metadata')},e=>assert.equal(e.details.code,'INCOMPATIBLE_ENGINE'));`,
+  `const assert=require('node:assert/strict');const sdk=require('@persevie/grimoire-css-sdk/engine');sdk.compile({name:'p',sources:[]}).then(()=>{throw Error('accepted wrong metadata')},e=>assert.equal(e.details.code,'INCOMPATIBLE_ENGINE'));`,
 ])
 fs.writeFileSync(infoPath, infoBytes)
 console.log(

@@ -34,7 +34,7 @@ npm start
 and the native package of your machine and installs them into `node_modules`. The two SDK
 packages are not in `package.json` or in the lock file, so run `npm run setup` again after
 each new SDK build and after `npm install` or `npm ci`. In your own project, run
-`npm i @persevie/grimoire-css-js` instead.
+`npm i @persevie/grimoire-css-sdk` instead.
 
 ## Use
 

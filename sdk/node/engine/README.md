@@ -1,12 +1,12 @@
 # In-memory engine API
 
-`@persevie/grimoire-css-js/engine` compiles sources held in memory with
+`@persevie/grimoire-css-sdk/engine` compiles sources held in memory with
 Grimoire CSS 2.0.0. It exports `compile`, `createSession`, `getEngineInfo`,
 `EngineError` and `isEngineError`, and requires Node.js 24. Install and disk
 builds are described in the [SDK guide](../README.md).
 
 ```ts
-import { createSession, isEngineError } from '@persevie/grimoire-css-js/engine'
+import { createSession, isEngineError } from '@persevie/grimoire-css-sdk/engine'
 const session = await createSession({
   name: 'preview',
   sources: [{ id: 'Card.tsx', text: 'user-select:none width:2px' }],

@@ -1,4 +1,4 @@
-import type { ProjectInput, Settings } from '@persevie/grimoire-css-js/engine';
+import type { ProjectInput, Settings } from '@persevie/grimoire-css-sdk/engine';
 
 export const projectIds = ['northstar', 'fieldnotes'] as const;
 export type ProjectId = typeof projectIds[number];

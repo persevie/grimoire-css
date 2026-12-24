@@ -2,7 +2,7 @@
 authors      = ["Dmitrii Shatokhin <dmtrshatokhin@gmail.com>"]
 edition      = "2024"
 license      = "MIT"
-name         = "grimoire_css_js"
+name         = "grimoire_css_sdk"
 rust-version = "1.100.1"
 version      = "0.0.0"
 

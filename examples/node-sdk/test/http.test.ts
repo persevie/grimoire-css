@@ -4,15 +4,15 @@ import { request as httpRequest } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
-import { compile } from '@persevie/grimoire-css-js/engine';
-import type { EngineInfo } from '@persevie/grimoire-css-js/engine';
+import { compile } from '@persevie/grimoire-css-sdk/engine';
+import type { EngineInfo } from '@persevie/grimoire-css-sdk/engine';
 import { startPreview } from '../src/server.ts';
 import type { Project } from '../src/project.ts';
 import { settings } from '../src/fixtures.ts';
 
 type Snapshot = ReturnType<Project['snapshot']>;
 type Reply = { ok: boolean; project?: Snapshot; error?: { code: string; inputState?: string; source?: { sourceId: string } } };
-const native = createRequire(import.meta.url)('@persevie/grimoire-css-js');
+const native = createRequire(import.meta.url)('@persevie/grimoire-css-sdk');
 const engineVersion = /^version = "([^"]+)"/m.exec(readFileSync(new URL('../../../Cargo.toml', import.meta.url), 'utf8'))?.[1];
 assert.ok(engineVersion);
 function empty() { const n = native.nativeStats(); for (const key of ['resources', 'tasks', 'cleanups', 'faults']) assert.equal(n[key], 0, key); }

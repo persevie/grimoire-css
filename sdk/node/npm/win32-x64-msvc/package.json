@@ -1,12 +1,12 @@
 {
-  "name": "@persevie/grimoire-css-js-win32-x64-msvc",
+  "name": "@persevie/grimoire-css-sdk-win32-x64-msvc",
   "version": "3.0.0",
   "cpu": [
     "x64"
   ],
-  "main": "grimoire-css-js.win32-x64-msvc.node",
+  "main": "grimoire-css-sdk.win32-x64-msvc.node",
   "files": [
-    "grimoire-css-js.win32-x64-msvc.node"
+    "grimoire-css-sdk.win32-x64-msvc.node"
   ],
   "keywords": [
     "css",

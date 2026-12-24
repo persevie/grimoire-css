@@ -13,7 +13,7 @@ const platform = Object.keys(platforms).find(name => name === host || name.start
 if (!platform) throw Error(`The SDK has no native package for ${host}`);
 
 const packages = [join(sdk, 'npm', platform), join(sdk, 'dist')];
-const built = [join(packages[0], `grimoire-css-js.${platform}.node`), join(packages[1], 'package.json')];
+const built = [join(packages[0], `grimoire-css-sdk.${platform}.node`), join(packages[1], 'package.json')];
 if (!built.every(file => existsSync(file)))
   throw Error('Build the SDK first: run npm ci, npm run build and npm run assemble in sdk/node');
 

@@ -2,7 +2,7 @@
 'use strict'
 const { Worker } = require('node:worker_threads')
 const assert = require('node:assert/strict')
-const modulePath = require.resolve('@persevie/grimoire-css-js/engine')
+const modulePath = require.resolve('@persevie/grimoire-css-sdk/engine')
 const source = `const {parentPort,workerData}=require('node:worker_threads');const sdk=require(workerData.modulePath);(async()=>{const s=await sdk.createSession({name:'p',sources:[{id:'a',text:'"width:2px"'+' '.repeat(16*1024*1024-11)}]});if(workerData.mode==='close'){await s.close();parentPort.postMessage('done');parentPort.close();}else if(workerData.mode==='idle'){parentPort.postMessage('ready');setInterval(()=>{},1000);}else{if(workerData.mode==='busy'){const native=require(require('node:path').join(require('node:path').dirname(workerData.modulePath),'../index.js'));const original=native.NativeTicket.prototype.execute;native.NativeTicket.prototype.execute=function(input){const promise=Reflect.apply(original,this,[input]);if(input.kind==='update')parentPort.postMessage('ready');return promise;};}const p=s.updateSource({id:'a',version:1,text:'"width:3px"'+' '.repeat(64*1024*1024-11)});p.catch(()=>{});if(workerData.mode==='preparing')parentPort.postMessage('ready');setInterval(()=>{},1000);}})().catch(e=>{throw e});`
 ;(async () => {
   for (let i = 0; i < 32; i++) {

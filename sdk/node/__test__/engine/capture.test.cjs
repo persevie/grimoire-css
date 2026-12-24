@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const sdk = require('@persevie/grimoire-css-js/engine')
+const sdk = require('@persevie/grimoire-css-sdk/engine')
 const native = require('../../index.js')
 test('real capture-budget failed append retains actual slot and recovers without gaps', async () => {
   const sessions = []

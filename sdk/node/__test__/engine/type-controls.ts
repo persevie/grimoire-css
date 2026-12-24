@@ -5,7 +5,7 @@ import {
   Session,
   type BuildResult,
   type Settings,
-} from '@persevie/grimoire-css-js/engine'
+} from '@persevie/grimoire-css-sdk/engine'
 
 async function contracts(): Promise<void> {
   const settings: Settings = {

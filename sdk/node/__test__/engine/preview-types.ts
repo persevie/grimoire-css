@@ -1,4 +1,4 @@
-import { compile, createSession, getEngineInfo, isEngineError, type Settings } from '@persevie/grimoire-css-js/engine'
+import { compile, createSession, getEngineInfo, isEngineError, type Settings } from '@persevie/grimoire-css-sdk/engine'
 
 export async function preview() {
   const scrolls = { card: { spells: ['width:$'] } }

@@ -19,8 +19,9 @@ In a JavaScript project, `npm i -D @persevie/grimoire-css` installs the CLI bina
 change in the dev server. With webpack, Rollup or another bundler, run
 `grimoire_css build --watch` next to the bundler and import the CSS output.
 To call the engine from Node.js code, **JavaScript SDK 3.0.0** contains that
-engine and requires **Node.js 24**; its native packages also use **3.0.0**. npm
-SDK 2.0.0 is the previous wrapper. The [Node SDK guide](../../sdk/node/README.md)
+engine and requires **Node.js 24**; its native packages also use **3.0.0**. It is
+`@persevie/grimoire-css-sdk` on npm and replaces the previous wrapper
+`@persevie/grimoire-css-js`. The [Node SDK guide](../../sdk/node/README.md)
 covers installation, in-memory sessions and disk builds. The browser WASM example
 below is a separate integration, not the Node native package.
 

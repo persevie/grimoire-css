@@ -1,12 +1,12 @@
 # Grimoire CSS for Node.js
 
-`@persevie/grimoire-css-js` calls the Grimoire CSS engine from Node.js code.
+`@persevie/grimoire-css-sdk` calls the Grimoire CSS engine from Node.js code.
 SDK 3.0.0 embeds Grimoire CSS 2.0.0 and requires Node.js 24. It compiles CSS
 with optimization, browser targets, design tokens, color functions, animations
 and incremental sessions.
 
 ```sh
-npm i @persevie/grimoire-css-js
+npm i @persevie/grimoire-css-sdk
 ```
 
 npm installs the native engine for macOS (arm64 and x64), Linux (arm64 and x64,
@@ -16,7 +16,7 @@ and downloads nothing.
 ## Compile sources in memory
 
 ```js
-import { compile, createSession } from '@persevie/grimoire-css-js/engine'
+import { compile, createSession } from '@persevie/grimoire-css-sdk/engine'
 
 const project = {
   name: 'preview',
@@ -51,7 +51,7 @@ call `build()`. Initialization creates an empty input list; it does not discover
 files automatically.
 
 ```js
-import { build, init } from '@persevie/grimoire-css-js'
+import { build, init } from '@persevie/grimoire-css-sdk'
 await init() // creates missing configuration
 const summary = await build()
 console.log(summary.outputs, summary.spellUses, summary.spellWarnings)
@@ -66,15 +66,16 @@ bundler and import the generated CSS.
 The CLI uses the same engine:
 
 ```sh
-grimoire-css-js init
-grimoire-css-js build
-grimoire-css-js --version
+grimoire-css-sdk init
+grimoire-css-sdk build
+grimoire-css-sdk --version
 ```
 
 Configuration lives in `grimoire/config/grimoire.config.json`.
 See the [engine guide](https://github.com/persevie/grimoire-css#configure-a-project)
 and [v2 migration guide](https://github.com/persevie/grimoire-css/blob/main/MIGRATION.md).
-SDK 2.x is a different wrapper without the Grimoire CSS 2 engine. The
+This package replaces `@persevie/grimoire-css-js`, whose last version 2.0.0 is a wrapper
+without the Grimoire CSS 2 engine. The
 [release notes](https://github.com/persevie/grimoire-css/blob/main/sdk/node/releases/v3.0.0.md)
 list the breaking changes of SDK 3.0.0.
 

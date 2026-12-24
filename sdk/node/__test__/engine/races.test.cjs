@@ -3,7 +3,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { getEventListeners } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
-const sdk = require('@persevie/grimoire-css-js/engine')
+const sdk = require('@persevie/grimoire-css-sdk/engine')
 const native = require('../../index.js')
 const controlTest = typeof native.controlArm === 'function' ? test : test.skip
 const input = () => ({ name: 'preview', sources: [{ id: 'a', text: '"width:2px"' }] })

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const { Worker } = require('node:worker_threads')
 const { setTimeout: delay } = require('node:timers/promises')
 const { getEventListeners } = require('node:events')
-const sdk = require('@persevie/grimoire-css-js/engine')
+const sdk = require('@persevie/grimoire-css-sdk/engine')
 const native = require('../../index.js')
 const input = () => ({ name: 'p', sources: [{ id: '__proto__', text: '"width:2px"' }] })
 async function empty() {
@@ -34,7 +34,7 @@ test('GC fallback releases four abandoned roots and keeps old JS output', async 
   assert.equal((await sdk.compile(input())).css, old)
 })
 test('two real JS Worker environments use isolated owners', async () => {
-  const modulePath = require.resolve('@persevie/grimoire-css-js/engine')
+  const modulePath = require.resolve('@persevie/grimoire-css-sdk/engine')
   const source = `const {parentPort,workerData}=require('node:worker_threads');const sdk=require(workerData.modulePath);(async()=>{const s=await sdk.createSession({name:'p',sources:[{id:'same',text:'"width:'+workerData.width+'px"'}]});parentPort.postMessage('ready');parentPort.once('message',async()=>{const a=await s.build();await s.close();parentPort.postMessage(a.css);parentPort.close();});})().catch(e=>{throw e});`
   const workers = [2, 3].map((width) => new Worker(source, { eval: true, workerData: { modulePath, width } }))
   try {

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const { Worker } = require('node:worker_threads')
 const { getEventListeners } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
-const sdk = require('@persevie/grimoire-css-js/engine')
+const sdk = require('@persevie/grimoire-css-sdk/engine')
 const native = require('../../index.js')
 const controlTest = typeof native.controlArm === 'function' ? test : test.skip
 const CLEANUP = 3
@@ -194,7 +194,7 @@ controlTest('a cleanup that starts later does not delay a waiting request', asyn
 controlTest('terminating a Worker with a waiting request releases it', async () => {
   const a = await sdk.createSession(input())
   const gate = native.controlArm(CLEANUP)
-  const modulePath = require.resolve('@persevie/grimoire-css-js/engine')
+  const modulePath = require.resolve('@persevie/grimoire-css-sdk/engine')
   const source = `const {parentPort,workerData}=require('node:worker_threads');const sdk=require(workerData.modulePath);sdk.createSession({name:'p',sources:[{id:'a',text:'"width:9px"'}]}).catch(()=>{});parentPort.postMessage('queued');setInterval(()=>{},1000);`
   let worker
   try {
