@@ -10,24 +10,24 @@ fn write_fixture_repo() -> tempfile::TempDir {
 
     fs::create_dir_all(dir.path().join("src")).expect("create src/");
     let input_file = dir.path().join("src/index.html");
-    fs::write(&input_file, r#"<div class="display=flex"></div>"#).expect("write index.html");
+    fs::write(&input_file, r#"<div class="display:flex"></div>"#).expect("write index.html");
 
     fs::create_dir_all(dir.path().join("grimoire/config")).expect("create grimoire/config/");
     let cfg = json!({
         "variables": { "unusedVar": "123" },
         "scrolls": [
-            { "name": "unusedScroll", "spells": ["display=block"] }
+            { "name": "unusedScroll", "spells": ["display:block"] }
         ],
         "projects": [
             {
                 "projectName": "main",
-                "inputPaths": [input_file.to_string_lossy()]
+                "inputPaths": [input_file.to_string_lossy()], "output": "dist/styles.css"
             }
         ],
         "shared": [
             {
-                "outputPath": "shared.css",
-                "styles": ["g!color=red;"]
+                "output": "shared.css",
+                "styles": ["color:red"]
             }
         ]
     });
@@ -41,13 +41,13 @@ fn write_fixture_repo() -> tempfile::TempDir {
 }
 
 #[test]
-fn analyzer_refs_spell_finds_templated_spell() {
+fn analyzer_refs_spell_finds_property_spell() {
     let dir = write_fixture_repo();
 
-    let refs = Analyzer::refs_spell(dir.path(), "display=flex").expect("refs_spell ok");
+    let refs = Analyzer::refs_spell(dir.path(), "display:flex").expect("refs_spell ok");
     assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].spell, "display=flex");
-    assert_eq!(refs[0].occurrence.token, "display=flex");
+    assert_eq!(refs[0].spell, "display:flex");
+    assert_eq!(refs[0].occurrence.token, "display:flex");
     assert_eq!(refs[0].occurrence.file, "src/index.html");
 }
 

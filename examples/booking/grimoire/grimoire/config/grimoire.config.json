@@ -1,0 +1,211 @@
+{
+  "projects": [
+    {
+      "projectName": "booking",
+      "inputPaths": [
+        "index.html",
+        "fragments.txt"
+      ],
+      "output": "dist/site.css",
+      "excludeImplicitInputs": true
+    }
+  ],
+  "shared": [
+    {
+      "output": "dist/base.css",
+      "reset": true,
+      "styles": [
+        "grimoire/tokens.css"
+      ]
+    }
+  ],
+  "variables": {
+    "brand": "#245c46",
+    "white": "#ffffff",
+    "night": "#101a17"
+  },
+  "areas": {
+    "wide": "(width>=900px)",
+    "still": "(prefers-reduced-motion:reduce)"
+  },
+  "clauses": {
+    "dark": "[data-theme=dark]_&",
+    "selected": "&[aria-pressed=true]"
+  },
+  "scrolls": [
+    {
+      "name": "palette",
+      "spells": [
+        "--accent:$brand",
+        "--surface:g-mix($brand_$white_6)",
+        "--selected:g-mix($brand_$white_12)",
+        "--edge:g-mix($brand_$white_32)",
+        "--hover:g-darken($brand_8)",
+        "--accent-text:$brand",
+        "--shadow:g-rgba($brand_0.12)",
+        "--disabled-edge:g-desaturate($brand_25)",
+        "{$dark}--surface:g-mix($brand_$night_18)",
+        "{$dark}--selected:g-mix($brand_$night_45)",
+        "{$dark}--edge:g-mix($brand_$white_65)",
+        "{$dark}--accent-text:g-lighten($brand_45)"
+      ]
+    },
+    {
+      "name": "page",
+      "spells": [
+        "margin:0",
+        "font-family:system-ui,_sans-serif",
+        "line-height:1.5",
+        "color:$ink",
+        "background-color:$paper"
+      ]
+    },
+    {
+      "name": "shell",
+      "spells": [
+        "max-width:1200px",
+        "margin-inline:auto",
+        "padding-inline:mrs(20px_48px_360px_1280px)"
+      ]
+    },
+    {
+      "name": "row",
+      "spells": [
+        "display:flex",
+        "align-items:center",
+        "gap:12px"
+      ]
+    },
+    {
+      "name": "stack",
+      "spells": [
+        "display:flex",
+        "flex-direction:column",
+        "gap:$1"
+      ]
+    },
+    {
+      "name": "eyebrow",
+      "spells": [
+        "font-size:12px",
+        "font-weight:650",
+        "letter-spacing:0.12em",
+        "text-transform:uppercase",
+        "color:$muted"
+      ]
+    },
+    {
+      "name": "heading",
+      "spells": [
+        "font-family:Georgia,_serif",
+        "font-weight:400",
+        "font-size:mfs(40px_64px_360px_1280px)",
+        "line-height:1.05",
+        "letter-spacing:-0.035em"
+      ]
+    },
+    {
+      "name": "card",
+      "spells": [
+        "padding:24px",
+        "border:1px_solid_$line",
+        "border-radius:20px",
+        "background-color:$panel"
+      ]
+    },
+    {
+      "name": "focusable",
+      "spells": [
+        "outline:2px_solid_transparent",
+        "outline-offset:4px",
+        "{:focus-visible}outline-color:var(--accent-text)"
+      ]
+    },
+    {
+      "name": "button",
+      "spells": [
+        "display:inline-flex",
+        "align-items:center",
+        "justify-content:center",
+        "min-height:48px",
+        "padding:12px_20px",
+        "border-radius:10px",
+        "font-size:14px",
+        "font-weight:650",
+        "cursor:pointer",
+        "transition:background-color_160ms",
+        "still__transition:none"
+      ],
+      "extends": [
+        "focusable"
+      ]
+    },
+    {
+      "name": "primary",
+      "spells": [
+        "background-color:var(--accent)",
+        "color:$white",
+        "border:1px_solid_transparent",
+        "{:hover}background-color:var(--hover)"
+      ],
+      "extends": [
+        "button"
+      ]
+    },
+    {
+      "name": "quiet",
+      "spells": [
+        "background-color:$panel",
+        "color:$ink",
+        "border:1px_solid_$line",
+        "{:hover}background-color:var(--surface)"
+      ],
+      "extends": [
+        "button"
+      ]
+    },
+    {
+      "name": "slot",
+      "spells": [
+        "background-color:$panel",
+        "color:$ink",
+        "border:1px_solid_var(--edge)",
+        "{$selected}background-color:var(--selected)",
+        "{$selected}border-color:var(--accent-text)",
+        "{$selected}color:var(--accent-text)",
+        "{:hover:not(:disabled)}background-color:var(--selected)",
+        "{:disabled}border-color:var(--disabled-edge)",
+        "{:disabled}color:$muted",
+        "{:disabled}cursor:not-allowed",
+        "{:disabled}border-style:dashed"
+      ],
+      "extends": [
+        "button"
+      ]
+    },
+    {
+      "name": "seat",
+      "spells": [
+        "width:36px",
+        "height:28px",
+        "border-radius:6px",
+        "background-color:var(--selected)",
+        "border:1px_solid_var(--edge)"
+      ]
+    },
+    {
+      "name": "available",
+      "spells": [
+        "display:inline-flex",
+        "align-items:center",
+        "gap:8px",
+        "padding:6px_12px",
+        "border-radius:999px",
+        "font-size:12px",
+        "font-weight:650",
+        "color:$success-ink",
+        "background-color:$success-bg"
+      ]
+    }
+  ]
+}

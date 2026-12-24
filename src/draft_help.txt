@@ -1,0 +1,40 @@
+Grimoire CSS setup for a fresh flat HTML site
+
+Draft creates the config, then builds and lints the site from ordinary CSS.
+
+1. Add class="site" to <html> and keep its other classes. Link dist/base.css
+   then dist/styles.css on each page. Set scripts.build in package.json to
+   "grimoire_css build".
+2. Use a shell heredoc to write ordinary CSS directly to "$TMPDIR/draft.css".
+   Start every selector, including each comma alternative, with .site.
+   .site alone styles <html class="site">.
+   Share color roles through variables, including on controls with their own color.
+   For a theme switch, set data-theme="dark" on <html>. For system preference,
+   replace @media screen with @media screen and (prefers-color-scheme: dark)
+   and use .site inside it. Keep print separate.
+
+   .site { font-family:system-ui, sans-serif; --ink:#222; --muted:#555; }
+   .site, .site * { box-sizing:border-box; }
+   .site body { margin:0; color:var(--ink); }
+   .site a { color:var(--ink); }
+   .site small, .site button { color:var(--muted); }
+   .site button { background:transparent; }
+   .site a:hover { color:var(--muted); text-decoration:underline; }
+   @media screen and (prefers-reduced-motion: no-preference) {
+     .site a { transition:color 120ms; }
+   }
+   @media screen {
+     .site[data-theme="dark"] { --ink:#eee; --muted:#bbb; background:#171717; }
+   }
+   @media print { .site { --ink:#000; --muted:#333; background:#fff; } }
+
+3. Run grimoire_css draft "$TMPDIR/draft.css".
+   This publishes both stylesheets.
+   Draft extracts top-level @keyframes with simple names.
+   Optional --variables FILE reads a JSON map of shared CSS variables.
+4. Edit "$TMPDIR/draft.css" and rerun step 3 to change styles.
+   Before handing off, keep all copies of the authoring draft outside the project.
+   Use npm run build for rebuilds from the config and current HTML.
+   Config and scrolls are generated. Filter rule fragments by selector or property.
+
+   rg -o '[^{}]+\{[^{}]*\}' dist/styles.css | rg -F 'font-family:' | head -n 5

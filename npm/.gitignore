@@ -1,0 +1,4 @@
+node_modules/
+vite-plugin-grimoire-css/fixture/src/grimoire.css
+vite-plugin-grimoire-css/fixture/public/
+vite-plugin-grimoire-css/fixture/dist/

@@ -1,3 +1,4 @@
+import type { CancellationToken } from 'vscode';
 import type { LanguageClient } from 'vscode-languageclient/node';
 
 export type StatsArgs = {
@@ -85,6 +86,8 @@ export type LspLocation = { uri: string; range: LspRange };
 export type LspTextEdit = { range: LspRange; newText: string };
 export type LspWorkspaceEdit = { changes?: Record<string, LspTextEdit[]> };
 
+export type DocumentTokenArgs = { uri: string; position: LspPosition; version: number };
+export type DocumentTokenResult = { token: string; range: LspRange; version: number | null };
 export type DocumentSpellsArgs = { uri: string };
 export type DocumentSpellsResult = LspRange[];
 
@@ -137,12 +140,17 @@ export async function executeCommand<T>(
   client: LanguageClient,
   command: string,
   args: unknown[],
-  timeoutMs: number
+  timeoutMs: number,
+  cancellation?: CancellationToken
 ): Promise<T> {
-  // vscode-languageclient v9 doesn't expose a typed ExecuteCommand request helper.
-  // Use method string + a hard timeout.
+  // The protocol types the result as LSPAny; the caller names the result type.
+  // Use the method string and a hard timeout.
+  const params = { command, arguments: args };
+  const response = cancellation
+    ? client.sendRequest<T>('workspace/executeCommand', params, cancellation)
+    : client.sendRequest<T>('workspace/executeCommand', params);
   return await promiseWithTimeout(
-    client.sendRequest<T>('workspace/executeCommand', { command, arguments: args }),
+    response,
     timeoutMs,
     `workspace/executeCommand timed out after ${timeoutMs}ms (${command})`
   );

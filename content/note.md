@@ -1,1 +1,1 @@
-> For the best experience and access to advanced features like playgrounds and interactive previews, please visit the [Grimoire CSS site](https://grimoirecss.com). The documentation is the same in both places.
+> [Open the interactive guide](https://grimoirecss.com/) to preview animations and search CSS properties.

@@ -1,0 +1,19 @@
+/* Neutral and semantic tokens; brand roles are compiled by palette. */
+:root {
+  --paper: #f7f7f2;
+  --panel: #ffffff;
+  --ink: #192b23;
+  --muted: #59655e;
+  --line: #d9dfd9;
+  --success-ink: #1b5437;
+  --success-bg: #e8f4eb;
+}
+[data-theme="dark"] {
+  --paper: #101a17;
+  --panel: #192721;
+  --ink: #f0f4ee;
+  --muted: #b8c7bd;
+  --line: #45574d;
+  --success-ink: #b5edc7;
+  --success-bg: #1a3c29;
+}

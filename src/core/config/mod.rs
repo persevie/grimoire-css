@@ -8,9 +8,15 @@
 
 pub mod config_fs;
 pub mod config_in_memory;
+mod project_names;
+mod scroll_limits;
+mod token_policy;
 
+pub use crate::core::source_file::SourceText;
 pub use config_fs::*;
 pub use config_in_memory::*;
+pub use project_names::ProjectNames;
+pub use token_policy::{TokenLevel, TokenPolicy, TokenPolicyDetailJSON, TokenPolicyJSON};
 
 use std::collections::HashMap;
 
@@ -22,4 +28,6 @@ use std::collections::HashMap;
 pub struct ScrollDefinition {
     pub spells: Vec<String>,
     pub spells_by_args: Option<HashMap<String, Vec<String>>>,
+    /// The name is a CSS property from the config key `properties`, not a scroll.
+    pub declared_property: bool,
 }

@@ -11,17 +11,16 @@ fn stdio_binary_completes_a_real_mcp_lifecycle_and_tool_call() {
     let root = tempdir().unwrap();
     let html = root.path().join("src/index.html");
     fs::create_dir_all(html.parent().unwrap()).unwrap();
-    fs::write(&html, r#"<div class="display=flex"></div>"#).unwrap();
+    fs::write(&html, r#"<div class="display:flex"></div>"#).unwrap();
     fs::create_dir_all(root.path().join("grimoire/config")).unwrap();
     fs::write(
         root.path().join("grimoire/config/grimoire.config.json"),
         serde_json::to_vec_pretty(&json!({
-            "version":env!("CARGO_PKG_VERSION"),
+            "optimize": true,
             "projects":[{
                 "projectName":"main",
                 "inputPaths":[html],
-                "outputDirPath":"dist",
-                "singleOutputFileName":"main.css"
+                "output":"dist/main.css"
             }]
         }))
         .unwrap(),
@@ -50,7 +49,7 @@ fn stdio_binary_completes_a_real_mcp_lifecycle_and_tool_call() {
             }),
             json!({
                 "jsonrpc":"2.0","id":4,"method":"tools/call",
-                "params":{"name":"grimoire_explain","arguments":{"token":"display=flex"}}
+                "params":{"name":"grimoire_explain","arguments":{"token":"display:flex"}}
             }),
             json!({
                 "jsonrpc":"2.0","id":5,"method":"tools/call",
@@ -64,7 +63,7 @@ fn stdio_binary_completes_a_real_mcp_lifecycle_and_tool_call() {
                 "jsonrpc":"2.0","id":7,"method":"tools/call",
                 "params":{
                     "name":"grimoire_validate_spells",
-                    "arguments":{"tokens":["display=flex","invented=never"]}
+                    "arguments":{"tokens":["display:flex","invented:never"]}
                 }
             }),
             json!({
@@ -110,7 +109,7 @@ fn stdio_binary_completes_a_real_mcp_lifecycle_and_tool_call() {
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(
         responses[1]["result"]["tools"].as_array().unwrap().len(),
-        19
+        18
     );
     assert_eq!(
         responses[2]["result"]["contents"][0]["mimeType"],
@@ -119,13 +118,13 @@ fn stdio_binary_completes_a_real_mcp_lifecycle_and_tool_call() {
     assert_eq!(responses[3]["result"]["isError"], false);
     assert_eq!(
         responses[3]["result"]["structuredContent"]["data"]["class_token"],
-        "display=flex"
+        "display:flex"
     );
     assert!(
         responses[3]["result"]["structuredContent"]["data"]["css"]
             .as_str()
             .unwrap()
-            .contains("display: flex")
+            .contains("display:flex")
     );
     assert_eq!(responses[4]["result"]["isError"], false);
     assert!(
@@ -169,7 +168,7 @@ fn cyclic_scroll_inheritance_is_a_tool_error_and_the_server_stays_alive() {
         serde_json::to_vec(&json!({
             "projects": [],
             "scrolls": [
-                {"name":"a", "spells":["color=red"], "extends":["b"]},
+                {"name":"a", "spells":["color:red"], "extends":["b"]},
                 {"name":"b", "spells":[], "extends":["a"]}
             ]
         }))
@@ -194,7 +193,6 @@ fn cyclic_scroll_inheritance_is_a_tool_error_and_the_server_stays_alive() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grimoire_validate_config","arguments":{}}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"grimoire_build","arguments":{}}}),
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"grimoire_init","arguments":{}}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"grimoire_shorten","arguments":{}}}),
         json!({"jsonrpc":"2.0","id":6,"method":"ping"}),
     ] {
         writeln!(child.stdin.as_mut().unwrap(), "{request}").unwrap();
@@ -211,7 +209,7 @@ fn cyclic_scroll_inheritance_is_a_tool_error_and_the_server_stays_alive() {
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect();
-    assert_eq!(replies.len(), 6);
+    assert_eq!(replies.len(), 5);
     let data = &replies[1]["result"]["structuredContent"]["data"];
     assert_eq!(data["valid"], false);
     assert_eq!(data["engine_load_valid"], false);
@@ -220,14 +218,14 @@ fn cyclic_scroll_inheritance_is_a_tool_error_and_the_server_stays_alive() {
             .to_string()
             .contains("Cyclic scroll inheritance")
     );
-    for reply in &replies[2..5] {
+    for reply in &replies[2..4] {
         assert_eq!(reply["result"]["isError"], true, "{reply}");
         assert_eq!(
             reply["result"]["structuredContent"]["error"],
             expected_error
         );
     }
-    assert_eq!(replies[5]["result"], json!({}));
+    assert_eq!(replies[4]["result"], json!({}));
     assert_eq!(fs::read(config_path).unwrap(), original_config);
 }
 
@@ -243,9 +241,9 @@ fn explicit_root_resolves_relative_config_paths_independently_of_launcher_direct
                 fs::write(
                     dir.join("src/index.html"),
                     if dir == &root {
-                        "<html><head></head><body class=\"display=flex\"></body></html>"
+                        "<html><head></head><body class=\"display:flex\"></body></html>"
                     } else {
-                        "<html><head></head><body class=\"display=grid\"></body></html>"
+                        "<html><head></head><body class=\"display:grid\"></body></html>"
                     },
                 )
                 .unwrap();
@@ -261,24 +259,24 @@ fn explicit_root_resolves_relative_config_paths_independently_of_launcher_direct
                 .unwrap();
             }
             fs::create_dir_all(root.join("grimoire/config")).unwrap();
-            fs::write(
-                root.join("grimoire/grimoire.lock.json"),
-                serde_json::to_vec(&json!({"paths":[
-                    root.join("dist/main.css"), "dist/shared.css", "dist/stale.css"
-                ]}))
-                .unwrap(),
-            )
-            .unwrap();
-            fs::create_dir_all(root.join("dist")).unwrap();
-            fs::write(root.join("dist/stale.css"), "obsolete").unwrap();
             let config = json!({
-                "version": env!("CARGO_PKG_VERSION"),
+                "optimize": true,
                 "projects": [{"projectName":"main", "inputPaths":["src/**/*.html", "missing/**/*.html"],
-                    "outputDirPath":"dist", "singleOutputFileName":"main.css"}],
-                "shared": [{"outputPath":"dist/shared.css", "styles":["styles/shared.css"]}],
+                    "output":"dist/main.css"}],
+                "shared": [{"output":"dist/shared.css", "styles":["styles/shared.css"]}],
                 "critical": [{"fileToInlinePaths":["src/**/*.html"], "styles":["styles/shared.css"]}],
                 "lock": true
             });
+            // Establish real native ownership through a successful prior build.
+            let mut previous = config.clone();
+            previous["projects"][0]["output"] = json!("dist/stale.css");
+            previous["critical"] = Value::Null;
+            fs::write(
+                root.join("grimoire/config/grimoire.config.json"),
+                serde_json::to_vec(&previous).unwrap(),
+            )
+            .unwrap();
+            grimoire_css_lib::build(&root).unwrap();
             fs::write(
                 root.join("grimoire/config/grimoire.config.json"),
                 serde_json::to_vec(&config).unwrap(),

@@ -9,9 +9,8 @@ from pathlib import Path
 
 HEADER = """# Grimoire CSS Releases
 
-## Overview
-
-This document combines all release notes in chronological order, providing a comprehensive view of Grimoire CSS's evolution.
+Release notes appear in descending version order. For a summary of changes,
+see the [changelog](CHANGELOG.md).
 """
 
 
@@ -72,7 +71,7 @@ def main() -> int:
 
     output_path.write_text(full, encoding="utf-8")
 
-    print("RELEASES.md has been updated with full release notes in chronological order.")
+    print("RELEASES.md has been updated with full release notes in descending version order.")
     return 0
 
 

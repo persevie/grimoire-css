@@ -1,296 +1,366 @@
-//! This module defines the `ParserFs` struct, which extends the base Parser
-//! with filesystem-specific functionality for collecting CSS classes from files and directories.
+//! Discover filesystem inputs and collect classes from captured sources.
 
+#[cfg(test)]
 use super::Parser;
-use crate::core::SourceFile;
-use crate::{buffer::add_message, core::GrimoireCssError};
+use crate::core::source_store::{DiscoveryKind, SourceStore};
+#[cfg(test)]
+use crate::core::source_store::{SourceId, SourceRole};
+use crate::core::{
+    GrimoireCssError,
+    artifact_manifest::ArtifactExclusions,
+    directory_listing::{DirectoryListing, ListedPath},
+    input_paths::{Found, implicit_input_path_allowed, listed_kind, resolve_pattern_excluding},
+};
+#[cfg(test)]
+use crate::core::{SourceFile, input_paths::resolve_pattern_in_store};
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
-    collections::HashSet,
-    fs,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourcePath {
+    pub path: PathBuf,
+    pub canonical: PathBuf,
+    pub literal: bool,
+    pub missing: bool,
+}
+
+#[cfg(test)]
 type Span = (usize, usize);
+#[cfg(test)]
 type ClassWithSpan = (String, Span);
+#[cfg(test)]
 type ClassesWithSpans = Vec<ClassWithSpan>;
 
-type SingleOutputFileClasses = (PathBuf, ClassesWithSpans);
-type MultipleOutputFileClasses = (PathBuf, PathBuf, ClassesWithSpans);
+#[cfg(test)]
+type SingleOutputFileClasses = (Arc<SourceFile>, ClassesWithSpans);
 
 /// `ParserFs` extends the base `Parser` with filesystem-specific functionality.
 /// It handles file reading, directory traversal, and path resolution.
 pub struct ParserFs {
     current_dir: PathBuf,
+    #[cfg(test)]
     base_parser: Parser,
 }
 
+#[derive(Default)]
+struct SourceDiscovery {
+    paths: Vec<SourcePath>,
+    seen: HashMap<PathBuf, usize>,
+    directories: HashSet<PathBuf>,
+    exclude_implicit_inputs: bool,
+}
+
 impl ParserFs {
-    /// Creates a new `ParserFs` instance.
-    ///
-    /// # Arguments
-    ///
-    /// * `current_dir` - The base directory where the parser will operate.
+    /// Metadata-only membership; retain first eligible canonical rank/provenance. A pattern walk
+    /// may list directories ahead of itself on up to `jobs` threads.
+    pub(crate) fn discover_sources(
+        &self,
+        patterns: &[String],
+        store: &SourceStore,
+        exclusions: &ArtifactExclusions,
+        exclude_implicit_inputs: bool,
+        jobs: usize,
+    ) -> Result<Vec<SourcePath>, GrimoireCssError> {
+        store.check_root()?;
+        let mut discovery = SourceDiscovery {
+            exclude_implicit_inputs,
+            ..SourceDiscovery::default()
+        };
+        for pattern in patterns {
+            let literal = !pattern.contains(['*', '?', '[', ']']);
+            let path = self.current_dir.join(pattern);
+            if literal && !path.try_exists()? {
+                let canonical = crate::core::output_plan::location(&std::path::absolute(&path)?)?;
+                if exclusions.contains(&path, &canonical)? {
+                    return Err(GrimoireCssError::OutputConflict { path, owners: None });
+                }
+                if let Some(&rank) = discovery.seen.get(&canonical) {
+                    discovery.paths[rank].literal = true;
+                } else {
+                    discovery
+                        .seen
+                        .insert(canonical.clone(), discovery.paths.len());
+                    discovery.paths.push(SourcePath {
+                        path,
+                        canonical,
+                        literal: true,
+                        missing: true,
+                    });
+                }
+                continue;
+            }
+            let (paths, mut metadata) = resolve_pattern_excluding(
+                &self.current_dir,
+                store,
+                pattern,
+                exclusions,
+                exclude_implicit_inputs,
+                jobs,
+            )?;
+            for path in paths {
+                // The resolver applied the exclusions to every path of a wildcard pattern.
+                let found = match (metadata.take(), path.found) {
+                    (Some(metadata), _) => Some((metadata.canonical, metadata.kind, false)),
+                    (None, Found::Listed(kind)) => Some((path.path.to_path_buf(), kind, true)),
+                    (None, Found::Resolve) => None,
+                };
+                let path = Candidate {
+                    path: &path.path,
+                    found,
+                    literal,
+                    checked: true,
+                };
+                self.discover_path(path, store, exclusions, &mut discovery)?;
+            }
+        }
+        Ok(discovery.paths)
+    }
+
+    /// Adds `path` to the membership: a file once per canonical path, a directory with every
+    /// file below it. `found` holds the canonical path, the kind, and whether a listing of a
+    /// canonical directory gave them; without it the path is classified and resolved here.
+    fn discover_path(
+        &self,
+        candidate: Candidate<'_>,
+        store: &SourceStore,
+        exclusions: &ArtifactExclusions,
+        discovery: &mut SourceDiscovery,
+    ) -> Result<(), GrimoireCssError> {
+        let Candidate {
+            path,
+            found,
+            literal,
+            checked,
+        } = candidate;
+        let (canonical, kind, listed) = match found {
+            Some(found) => found,
+            None => {
+                let kind = if path.is_file() {
+                    DiscoveryKind::RegularFile
+                } else if path.is_dir() {
+                    DiscoveryKind::Directory
+                } else {
+                    return Err(GrimoireCssError::InvalidPath(path.display().to_string()));
+                };
+                (store.discovery_info(path)?.0, kind, false)
+            }
+        };
+        if kind == DiscoveryKind::Other {
+            return Err(GrimoireCssError::InvalidPath(path.display().to_string()));
+        }
+        if !checked && exclusions.contains(path, &canonical)? {
+            return if literal {
+                Err(GrimoireCssError::OutputConflict {
+                    path: path.to_owned(),
+                    owners: None,
+                })
+            } else {
+                Ok(())
+            };
+        }
+        if kind == DiscoveryKind::RegularFile {
+            if let Some(&rank) = discovery.seen.get(&canonical) {
+                discovery.paths[rank].literal |= literal;
+            } else {
+                discovery
+                    .seen
+                    .insert(canonical.clone(), discovery.paths.len());
+                discovery.paths.push(SourcePath {
+                    path: path.to_owned(),
+                    canonical,
+                    literal,
+                    missing: false,
+                });
+            }
+            return Ok(());
+        }
+        let Some(entries) =
+            Self::directory_entries(path, &canonical, listed, &mut discovery.directories, store)?
+        else {
+            return Ok(());
+        };
+        for entry in entries {
+            let listed_type = entry.kind.expect("listed entry type");
+            if discovery.exclude_implicit_inputs
+                && !implicit_input_path_allowed(&entry.path, listed_type)
+            {
+                continue;
+            }
+            let found =
+                listed_kind(store, &entry).map(|kind| (entry.path.to_path_buf(), kind, true));
+            let entry = Candidate {
+                path: &entry.path,
+                found,
+                literal: false,
+                checked: false,
+            };
+            self.discover_path(entry, store, exclusions, discovery)?;
+        }
+        Ok(())
+    }
+
+    /// Resolve relative input paths from `current_dir`.
     pub fn new(current_dir: &Path) -> Self {
         Self {
             current_dir: current_dir.to_path_buf(),
+            #[cfg(test)]
             base_parser: Parser::new(),
         }
     }
 
-    /// Collects all class names and templated spells from a set of input files, storing them in a vector.
-    ///
-    /// # Arguments
-    ///
-    /// * `input_paths` - A vector of file paths (as strings) relative to the `current_dir`.
-    ///
-    /// # Returns
-    ///
-    /// A vector of tuples containing file path and found classes with spans.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if there is an issue reading any of the files.
-    pub fn collect_classes_single_output(
+    /// Configure scroll recognition for all filesystem collection modes.
+    #[cfg(test)]
+    pub fn with_scrolls(
+        mut self,
+        scrolls: &Option<std::collections::HashMap<String, crate::core::ScrollDefinition>>,
+    ) -> Self {
+        self.base_parser = self.base_parser.with_scrolls(scrolls);
+        self
+    }
+
+    /// Discover one project's ordered membership and capture it in the build store.
+    #[cfg(test)]
+    pub(crate) fn collect_source_files(
         &self,
-        input_paths: &Vec<String>,
+        input_paths: &[String],
+        store: &SourceStore,
+    ) -> Result<Vec<Arc<SourceFile>>, GrimoireCssError> {
+        let mut sources = Vec::new();
+        self.visit_source_files(input_paths, store, &mut |_, source| {
+            sources.push(source);
+            Ok(())
+        })?;
+        Ok(sources)
+    }
+
+    /// Visit each canonical source before capturing the next source payload.
+    #[cfg(test)]
+    pub(crate) fn visit_source_files(
+        &self,
+        input_paths: &[String],
+        store: &SourceStore,
+        visit: &mut impl FnMut(SourceId, Arc<SourceFile>) -> Result<(), GrimoireCssError>,
+    ) -> Result<(), GrimoireCssError> {
+        store.check_root()?;
+        let mut seen = HashSet::new();
+        let mut directories = HashSet::new();
+        for pattern in input_paths {
+            for path in resolve_pattern_in_store(&self.current_dir, store, pattern)? {
+                self.capture_source_path(&path.path, store, visit, &mut seen, &mut directories)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn capture_source_path(
+        &self,
+        path: &Path,
+        store: &SourceStore,
+        visit: &mut impl FnMut(SourceId, Arc<SourceFile>) -> Result<(), GrimoireCssError>,
+        seen: &mut HashSet<SourceId>,
+        directories: &mut HashSet<PathBuf>,
+    ) -> Result<(), GrimoireCssError> {
+        if path.is_file() {
+            let (id, source) = store.capture(path, SourceRole::Project)?;
+            if seen.insert(id) {
+                visit(id, source)?;
+            }
+        } else if path.is_dir() {
+            let entries = Self::directory_entries(path, path, false, directories, store)?;
+            for entry in entries.into_iter().flatten() {
+                self.capture_source_path(&entry.path, store, visit, seen, directories)?;
+            }
+        } else {
+            return Err(GrimoireCssError::InvalidPath(
+                path.to_string_lossy().into_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn classes_from_sources(
+        &self,
+        sources: &[Arc<SourceFile>],
     ) -> Result<Vec<SingleOutputFileClasses>, GrimoireCssError> {
         let mut results = Vec::new();
-        let mut seen_class_names: HashSet<String> = HashSet::new();
-
-        for input_path in input_paths {
-            let path = self.current_dir.join(input_path);
-            self.collect_spells_from_path(&path, &mut results, &mut seen_class_names)?;
+        let mut seen = HashSet::new();
+        for source in sources {
+            let classes = self.classes_from_source(source, &mut seen)?;
+            if !classes.is_empty() {
+                results.push((source.clone(), classes));
+            }
         }
-
         Ok(results)
     }
 
-    /// Collects class names or templated spells from multiple input paths, producing multiple outputs.
-    ///
-    /// # Arguments
-    ///
-    /// * `input_paths` - A vector of file paths to process.
-    /// * `output_dir_path` - The directory where the output CSS files will be placed.
-    ///
-    /// # Returns
-    ///
-    /// A vector of tuples: (OutputCssPath, InputSourcePath, ClassesWithSpans).
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if any file or directory cannot be processed.
-    #[allow(dead_code)]
-    pub fn collect_classes_multiple_output(
+    #[cfg(test)]
+    pub(crate) fn classes_from_source(
         &self,
-        input_paths: &Vec<String>,
-        output_dir_path: &Path,
-    ) -> Result<Vec<MultipleOutputFileClasses>, GrimoireCssError> {
-        let mut res = Vec::new();
-
-        for input_path_string in input_paths {
-            let path = self.current_dir.join(input_path_string);
-
-            if path.is_file() {
-                let mut class_names = Vec::new();
-                let mut seen_class_names: HashSet<String> = HashSet::new();
-
-                let output_file_path = path.with_extension("css");
-                let bundle_output_full_path =
-                    output_dir_path.join(output_file_path.file_name().ok_or_else(|| {
-                        GrimoireCssError::InvalidPath(output_file_path.to_string_lossy().into())
-                    })?);
-
-                let file_content = fs::read_to_string(&path)?;
-                if let Err(e) = self.base_parser.collect_candidates(
-                    &file_content,
-                    &mut class_names,
-                    &mut seen_class_names,
-                ) {
-                    let src = Arc::new(SourceFile::new(
-                        Some(path.clone()),
-                        path.to_string_lossy().to_string(),
-                        file_content.clone(),
-                    ));
-                    return Err(e.with_source(src));
-                }
-
-                res.push((bundle_output_full_path, path, class_names));
-            } else if path.is_dir() {
-                let entries = &self.get_sorted_directory_entries(&path)?;
-
-                let dir_entry_strings = entries
-                    .iter()
-                    .map(|p| {
-                        p.strip_prefix(&self.current_dir)
-                            .unwrap_or(p)
-                            .to_string_lossy()
-                            .into()
-                    })
-                    .collect::<Vec<String>>();
-
-                res.extend(
-                    self.collect_classes_multiple_output(&dir_entry_strings, output_dir_path)?,
-                );
-            } else {
-                add_message(format!("Invalid path: {}", path.display()));
-            }
-        }
-
-        Ok(res)
-    }
-
-    /// Streaming variant of `collect_classes_multiple_output`.
-    ///
-    /// Calls `visitor` once per input file instead of building a large in-memory vector.
-    pub fn for_each_classes_multiple_output<F>(
-        &self,
-        input_paths: &Vec<String>,
-        output_dir_path: &Path,
-        mut visitor: F,
-    ) -> Result<(), GrimoireCssError>
-    where
-        F: FnMut(PathBuf, PathBuf, ClassesWithSpans) -> Result<(), GrimoireCssError>,
-    {
-        for input_path_string in input_paths {
-            let path = self.current_dir.join(input_path_string);
-            self.visit_classes_multiple_output_path(&path, output_dir_path, &mut visitor)?;
-        }
-
-        Ok(())
-    }
-
-    fn visit_classes_multiple_output_path<F>(
-        &self,
-        path: &Path,
-        output_dir_path: &Path,
-        visitor: &mut F,
-    ) -> Result<(), GrimoireCssError>
-    where
-        F: FnMut(PathBuf, PathBuf, ClassesWithSpans) -> Result<(), GrimoireCssError>,
-    {
-        if path.is_file() {
-            let mut class_names = Vec::new();
-            let mut seen_class_names: HashSet<String> = HashSet::new();
-
-            let output_file_path = path.with_extension("css");
-            let bundle_output_full_path =
-                output_dir_path.join(output_file_path.file_name().ok_or_else(|| {
-                    GrimoireCssError::InvalidPath(output_file_path.to_string_lossy().into())
-                })?);
-
-            let file_content = fs::read_to_string(path)?;
-            if let Err(e) = self.base_parser.collect_candidates(
-                &file_content,
-                &mut class_names,
-                &mut seen_class_names,
-            ) {
-                let src = Arc::new(SourceFile::new(
-                    Some(path.to_path_buf()),
-                    path.to_string_lossy().to_string(),
-                    file_content.clone(),
-                ));
-                return Err(e.with_source(src));
-            }
-
-            visitor(bundle_output_full_path, path.to_path_buf(), class_names)?;
-            return Ok(());
-        }
-
-        if path.is_dir() {
-            let entries = self.get_sorted_directory_entries(path)?;
-            for entry in entries {
-                self.visit_classes_multiple_output_path(&entry, output_dir_path, visitor)?;
-            }
-            return Ok(());
-        }
-
-        add_message(format!("Invalid path: {}", path.display()));
-        Ok(())
-    }
-
-    /// Recursively collects CSS class names or templated spells from a given file or directory path.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - The path of the file or directory to process.
-    /// * `results` - A mutable reference to a vector that stores the collected results.
-    /// * `seen_class_names` - A mutable reference to a HashSet for tracking seen class names.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if there is an issue reading a file.
-    fn collect_spells_from_path(
-        &self,
-        path: &Path,
-        results: &mut Vec<SingleOutputFileClasses>,
-        seen_class_names: &mut HashSet<String>,
-    ) -> Result<(), GrimoireCssError> {
-        if path.is_file() {
-            let file_content = fs::read_to_string(path)?;
-            let mut class_names = Vec::new();
-
-            if let Err(e) = self.base_parser.collect_candidates(
-                &file_content,
-                &mut class_names,
-                seen_class_names,
-            ) {
-                let src = Arc::new(SourceFile::new(
-                    Some(path.to_path_buf()),
-                    path.to_string_lossy().to_string(),
-                    file_content.clone(),
-                ));
-                return Err(e.with_source(src));
-            }
-
-            if !class_names.is_empty() {
-                results.push((path.to_path_buf(), class_names));
-            }
-        } else if path.is_dir() {
-            let entries = &self.get_sorted_directory_entries(path)?;
-
-            for entry in entries {
-                self.collect_spells_from_path(entry, results, seen_class_names)?;
-            }
-        } else {
-            add_message(format!("Invalid path: {}", path.display()));
-        }
-
-        Ok(())
-    }
-    /// Retrieves and sorts all entries in a given directory.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - The directory path to read.
-    ///
-    /// # Returns
-    ///
-    /// A sorted vector of paths found in the directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `GrimoireCSSError` if there is an issue reading the directory.
-    fn get_sorted_directory_entries(&self, path: &Path) -> Result<Vec<PathBuf>, GrimoireCssError> {
-        let mut entries = fs::read_dir(path)?
-            .map(|res| res.map(|e| e.path()))
-            .collect::<Result<Vec<PathBuf>, _>>()?;
-
-        entries.sort();
-
-        Ok(entries)
-    }
-
-    pub fn collect_raw_spells(
-        &self,
-        content: &str,
-    ) -> Result<Vec<String>, crate::core::GrimoireCssError> {
-        let mut raw_spells = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        source: &Arc<SourceFile>,
+        seen: &mut HashSet<String>,
+    ) -> Result<ClassesWithSpans, GrimoireCssError> {
+        let mut classes = Vec::new();
         self.base_parser
-            .collect_candidates(content, &mut raw_spells, &mut seen)?;
-        Ok(raw_spells.into_iter().map(|(s, _)| s).collect())
+            .collect_candidates(
+                source.content().expect("captured source text").as_str(),
+                &mut classes,
+                seen,
+            )
+            .map_err(|error| error.with_source(source.clone()))?;
+        Ok(classes)
     }
+
+    /// Lists a found directory once per canonical path. Like every directory input, it must lie
+    /// in the primary root. A path that a listing of a canonical directory reported (`listed`)
+    /// is opened as it is; any other is resolved again.
+    fn directory_entries(
+        path: &Path,
+        canonical: &Path,
+        listed: bool,
+        visited_directories: &mut HashSet<PathBuf>,
+        store: &SourceStore,
+    ) -> Result<Option<DirectoryListing<ListedPath>>, GrimoireCssError> {
+        #[cfg(unix)]
+        {
+            let root = store.authority()?;
+            if listed {
+                if !canonical.starts_with(root.path()) {
+                    return Err(root.outside(path));
+                }
+                if !visited_directories.insert(canonical.to_owned()) {
+                    return Ok(None);
+                }
+                return store.collect_listed(root.listed_directory(path)?).map(Some);
+            }
+            let prepared = root.prepare(path)?;
+            if !visited_directories.insert(prepared.canonical_path().to_owned()) {
+                return Ok(None);
+            }
+            store.collect_listed(prepared.open_directory()?).map(Some)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (canonical, listed, visited_directories);
+            store.listed_entries(path).map(Some)
+        }
+    }
+}
+
+/// A path for the membership.
+struct Candidate<'a> {
+    path: &'a Path,
+    /// The canonical path, the kind, and whether a listing of a canonical directory gave them.
+    /// `None` when the path is classified and resolved by the membership.
+    found: Option<(PathBuf, DiscoveryKind, bool)>,
+    literal: bool,
+    /// The resolver already tested the path against the exclusions.
+    checked: bool,
 }
 
 #[cfg(test)]
@@ -300,7 +370,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_collect_classes_single_output() {
+    fn captured_source_extraction_preserves_literal_groups() {
         let temp_dir = tempdir().unwrap();
         let test_file = temp_dir.path().join("test.html");
         fs::write(
@@ -310,14 +380,18 @@ mod tests {
         .unwrap();
 
         let parser = ParserFs::new(temp_dir.path());
-        let result =
-            parser.collect_classes_single_output(&vec![test_file.to_str().unwrap().to_string()]);
+        let result = parser
+            .collect_source_files(
+                &[test_file.to_str().unwrap().to_string()],
+                &SourceStore::new(temp_dir.path()),
+            )
+            .and_then(|sources| parser.classes_from_sources(&sources));
 
         assert!(result.is_ok());
         let results = result.unwrap();
         assert_eq!(results.len(), 1);
-        let (path, classes) = &results[0];
-        assert_eq!(path, &test_file);
+        let (source, classes) = &results[0];
+        assert_eq!(source.path(), Some(test_file.as_path()));
         assert_eq!(classes.len(), 3);
 
         let class_names: Vec<String> = classes.iter().map(|(n, _)| n.clone()).collect();
@@ -327,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn test_collect_classes_multiple_output() {
+    fn per_file_extraction_keeps_separate_class_contributions() {
         let temp_dir = tempdir().unwrap();
         let test_file1 = temp_dir.path().join("test1.html");
         let test_file2 = temp_dir.path().join("test2.html");
@@ -339,25 +413,32 @@ mod tests {
         let output_dir = temp_dir.path().join("output");
         fs::create_dir(&output_dir).unwrap();
 
-        let result = parser.collect_classes_multiple_output(
-            &vec![
-                test_file1.to_str().unwrap().to_string(),
-                test_file2.to_str().unwrap().to_string(),
-            ],
-            &output_dir,
-        );
+        let result = parser
+            .collect_source_files(
+                &[
+                    test_file1.to_str().unwrap().to_string(),
+                    test_file2.to_str().unwrap().to_string(),
+                ],
+                &SourceStore::new(temp_dir.path()),
+            )
+            .and_then(|sources| {
+                sources
+                    .iter()
+                    .map(|source| parser.classes_from_source(source, &mut HashSet::new()))
+                    .collect::<Result<Vec<_>, _>>()
+            });
 
         assert!(result.is_ok());
         let outputs = result.unwrap();
         assert_eq!(outputs.len(), 2);
 
         // Check first file output
-        let (_, _, classes1) = &outputs[0];
+        let classes1 = &outputs[0];
         assert_eq!(classes1.len(), 1);
         assert_eq!(classes1[0].0, "file1-class");
 
         // Check second file output
-        let (_, _, classes2) = &outputs[1];
+        let classes2 = &outputs[1];
         assert_eq!(classes2.len(), 1);
         assert_eq!(classes2[0].0, "file2-class");
     }
@@ -375,8 +456,12 @@ mod tests {
         .unwrap();
 
         let parser = ParserFs::new(temp_dir.path());
-        let result =
-            parser.collect_classes_single_output(&vec![sub_dir.to_str().unwrap().to_string()]);
+        let result = parser
+            .collect_source_files(
+                &[sub_dir.to_str().unwrap().to_string()],
+                &SourceStore::new(temp_dir.path()),
+            )
+            .and_then(|sources| parser.classes_from_sources(&sources));
 
         assert!(result.is_ok());
         let results = result.unwrap();
@@ -390,40 +475,54 @@ mod tests {
     fn test_invalid_path() {
         let temp_dir = tempdir().unwrap();
         let parser = ParserFs::new(temp_dir.path());
-        let result = parser.collect_classes_single_output(&vec!["nonexistent.html".to_string()]);
-        println!("{result:?}");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().len(), 0);
+        let result = parser.collect_source_files(
+            &["nonexistent.html".to_string()],
+            &SourceStore::new(temp_dir.path()),
+        );
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, GrimoireCssError::Io(io) if io.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert!(error.to_string().contains("nonexistent.html"));
     }
 
     #[test]
     fn test_empty_input() {
         let temp_dir = tempdir().unwrap();
+        fs::write(temp_dir.path().join("empty.html"), "").unwrap();
         let parser = ParserFs::new(temp_dir.path());
-        let result = parser.collect_classes_single_output(&vec!["empty.html".to_string()]);
+        let result = parser
+            .collect_source_files(
+                &["empty.html".to_string()],
+                &SourceStore::new(temp_dir.path()),
+            )
+            .and_then(|sources| parser.classes_from_sources(&sources));
         assert!(result.is_ok());
         assert_eq!(result.unwrap().len(), 0);
     }
 
     #[test]
-    fn test_collect_classes_single_output_dedups_across_files() {
+    fn captured_source_list_deduplicates_tokens_across_files() {
         let temp_dir = tempdir().unwrap();
         let a = temp_dir.path().join("a.html");
         let b = temp_dir.path().join("b.html");
 
         // Same token appears in both files.
-        fs::write(&a, r#"<div class="h=10px"></div>"#).unwrap();
-        fs::write(&b, r#"<div class="h=10px"></div>"#).unwrap();
+        fs::write(&a, r#"<div class="height:10px"></div>"#).unwrap();
+        fs::write(&b, r#"<div class="height:10px"></div>"#).unwrap();
 
         let parser = ParserFs::new(temp_dir.path());
         let input_paths = vec!["a.html".to_string(), "b.html".to_string()];
 
-        let results = parser.collect_classes_single_output(&input_paths).unwrap();
+        let results = parser
+            .collect_source_files(&input_paths, &SourceStore::new(temp_dir.path()))
+            .and_then(|sources| parser.classes_from_sources(&sources))
+            .unwrap();
 
         // Dedup is global across all inputs in single-output mode.
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, a);
+        assert_eq!(results[0].0.path(), Some(a.as_path()));
         assert_eq!(results[0].1.len(), 1);
-        assert_eq!(results[0].1[0].0, "h=10px".to_string());
+        assert_eq!(results[0].1[0].0, "height:10px".to_string());
     }
 }

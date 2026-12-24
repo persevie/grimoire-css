@@ -1,0 +1,888 @@
+{
+  "version": 3,
+  "span_unit": "UTF-8 bytes",
+  "occurrence_order": "source index then byte offset",
+  "registry": {
+    "scrolls": {
+      "card": {
+        "spells": [
+          "padding:8px"
+        ]
+      },
+      "box": {
+        "spells": [
+          "width:$"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "F01",
+      "sources": [
+        "<div class=\"display:flex {:hover}color:red\"></div>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 12,
+          "byte_len": 12,
+          "context": "class"
+        },
+        {
+          "source": 0,
+          "token": "{:hover}color:red",
+          "byte_offset": 25,
+          "byte_len": 17,
+          "context": "class"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "{:hover}color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F02",
+      "sources": [
+        "const styles = [\"display:flex\", \"card\"];"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 17,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 33,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F03",
+      "sources": [
+        "{\"styles\":[\"display:flex\",\"card\"]}"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 12,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 27,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F04",
+      "sources": [
+        "let styles = vec![\"display:flex\", \"card\"];"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 19,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 35,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F05",
+      "sources": [
+        "styles: display:flex {:hover}color:red card"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 8,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "{:hover}color:red",
+          "byte_offset": 21,
+          "byte_len": 17,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 39,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "{:hover}color:red",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F06",
+      "sources": [
+        "<widget styles=\"display:flex card\" />"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 16,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 29,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F07",
+      "sources": [
+        "// display:flex {:hover}color:red card\n"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "display:flex",
+          "byte_offset": 3,
+          "byte_len": 12,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "{:hover}color:red",
+          "byte_offset": 16,
+          "byte_len": 17,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 34,
+          "byte_len": 4,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "display:flex",
+        "{:hover}color:red",
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F08",
+      "sources": [
+        "color:",
+        "red"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F09",
+      "sources": [
+        "color::red x:display:flex"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F10",
+      "sources": [
+        "`color:${color}` `background:red${suffix}`"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F11",
+      "sources": [
+        "height:calc(10px width:var(--size"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F12",
+      "sources": [
+        "frobnicate:1 object.color:red"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F13",
+      "sources": [
+        "\"height:10px)\" \"color:red]\""
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F14",
+      "sources": [
+        "\"height:calc(100vh_-_var(--header))\" \"font-family:Inter,sans-serif\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "height:calc(100vh_-_var(--header))",
+          "byte_offset": 1,
+          "byte_len": 34,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "font-family:Inter,sans-serif",
+          "byte_offset": 38,
+          "byte_len": 28,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "height:calc(100vh_-_var(--header))",
+        "font-family:Inter,sans-serif"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F15",
+      "sources": [
+        "\"md__{:hover_>_p}card\" \"{:focus[data-mode='dark']}color:red\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "md__{:hover_>_p}card",
+          "byte_offset": 1,
+          "byte_len": 20,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "{:focus[data-mode='dark']}color:red",
+          "byte_offset": 24,
+          "byte_len": 35,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "md__{:hover_>_p}card",
+        "{:focus[data-mode='dark']}color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F16",
+      "sources": [
+        "\"content:'a\\'b'\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "content:'a\\'b'",
+          "byte_offset": 1,
+          "byte_len": 14,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "content:'a\\'b'"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F17",
+      "sources": [
+        "<div class=\"color:red color:red\"></div> \"color:red\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 12,
+          "byte_len": 9,
+          "context": "class"
+        },
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 22,
+          "byte_len": 9,
+          "context": "class"
+        },
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 41,
+          "byte_len": 9,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F18",
+      "sources": [
+        "// 🧙 привет color:red color:red"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 21,
+          "byte_len": 9,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 31,
+          "byte_len": 9,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F19",
+      "sources": [
+        "<div class=\"color:red\"></div><div className=\"color:blue\"></div>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 12,
+          "byte_len": 9,
+          "context": "class"
+        },
+        {
+          "source": 0,
+          "token": "color:blue",
+          "byte_offset": 45,
+          "byte_len": 10,
+          "context": "className"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:blue",
+        "color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": ".color\\:blue{color:#00f}.color\\:red{color:red}"
+    },
+    {
+      "id": "F23",
+      "sources": [
+        "log::debug!(\"color:red\");"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 13,
+          "byte_len": 9,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F24",
+      "sources": [
+        "<div class=\"height:calc(10px\"></div>"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [
+        {
+          "code": "invalid_spell",
+          "source": 0,
+          "byte_offset": 12,
+          "byte_len": 16
+        }
+      ],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F25",
+      "sources": [
+        "// color:red color:blue\n"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 3,
+          "byte_len": 9,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "color:blue",
+          "byte_offset": 13,
+          "byte_len": 10,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red",
+        "color:blue"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": ".color\\:red{color:red}.color\\:blue{color:#00f}"
+    },
+    {
+      "id": "F26",
+      "sources": [
+        "// changed prose color:red color:blue\n"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 17,
+          "byte_len": 9,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "color:blue",
+          "byte_offset": 27,
+          "byte_len": 10,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red",
+        "color:blue"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "relation": {
+        "same_css_as": "F25"
+      },
+      "expected_css": ".color\\:red{color:red}.color\\:blue{color:#00f}"
+    },
+    {
+      "id": "F27",
+      "sources": [
+        "// color:blue color:red\n"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:blue",
+          "byte_offset": 3,
+          "byte_len": 10,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 14,
+          "byte_len": 9,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:blue",
+        "color:red"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "relation": {
+        "different_order_from": "F25"
+      },
+      "expected_css": ".color\\:blue{color:#00f}.color\\:red{color:red}"
+    },
+    {
+      "id": "F28",
+      "sources": [
+        "\"width:calc(10px/*)*/_+_2px)\" \"background-image:url(https://example.test/icons/*)\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "width:calc(10px/*)*/_+_2px)",
+          "byte_offset": 1,
+          "byte_len": 27,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "background-image:url(https://example.test/icons/*)",
+          "byte_offset": 31,
+          "byte_len": 50,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "width:calc(10px/*)*/_+_2px)",
+        "background-image:url(https://example.test/icons/*)"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F29",
+      "sources": [
+        "\"--empty:\" \"--theme:var(--primary)\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "--empty:",
+          "byte_offset": 1,
+          "byte_len": 8,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "--theme:var(--primary)",
+          "byte_offset": 12,
+          "byte_len": 22,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "--empty:",
+        "--theme:var(--primary)"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F30",
+      "sources": [
+        "\"{:hover}box:12px\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "{:hover}box:12px",
+          "byte_offset": 1,
+          "byte_len": 16,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "{:hover}box:12px"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F31",
+      "sources": [
+        "\"color:\" + \"red\""
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_css": null
+    },
+    {
+      "id": "F32",
+      "sources": [
+        "<div class=\"ordinary card\"></div>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "card",
+          "byte_offset": 21,
+          "byte_len": 4,
+          "context": "class"
+        }
+      ],
+      "expected_build_tokens": [
+        "card"
+      ],
+      "expected_errors": [],
+      "baseline_delta": false,
+      "expected_groups": [
+        {
+          "source": 0,
+          "tokens": [
+            "ordinary",
+            "card"
+          ],
+          "context": "class",
+          "value_byte_offset": 12,
+          "value_byte_len": 13
+        }
+      ],
+      "expected_css": null
+    },
+    {
+      "id": "F33",
+      "sources": [
+        "<div class=\"color:red\"></div>",
+        "<div className=\"color:blue\"></div>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "color:red",
+          "byte_offset": 12,
+          "byte_len": 9,
+          "context": "class"
+        },
+        {
+          "source": 1,
+          "token": "color:blue",
+          "byte_offset": 16,
+          "byte_len": 10,
+          "context": "className"
+        }
+      ],
+      "expected_build_tokens": [
+        "color:red",
+        "color:blue"
+      ],
+      "expected_errors": [],
+      "baseline_delta": true,
+      "expected_css": ".color\\:red{color:red}.color\\:blue{color:#00f}"
+    },
+    {
+      "id": "F34",
+      "sources": [
+        "gap:8px in prose, in YAML\nclasses: margin:0\n"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "gap:8px",
+          "byte_offset": 0,
+          "byte_len": 7,
+          "context": "anywhere"
+        },
+        {
+          "source": 0,
+          "token": "margin:0",
+          "byte_offset": 35,
+          "byte_len": 8,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "gap:8px",
+        "margin:0"
+      ],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F35",
+      "sources": [
+        "<p style=\"color:red;display:flex\n top:0\"></p>"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F36",
+      "sources": [
+        "<style>a{margin:0;padding:0}</style>"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F37",
+      "sources": [
+        "--brand: #333"
+      ],
+      "expected_occurrences": [],
+      "expected_build_tokens": [],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F38",
+      "sources": [
+        "\"all:publish\" \"gap:8px\""
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "gap:8px",
+          "byte_offset": 15,
+          "byte_len": 7,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "gap:8px"
+      ],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F39",
+      "sources": [
+        "<x :class=\"{ 'gap:8px': on }\"></x>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "gap:8px",
+          "byte_offset": 14,
+          "byte_len": 7,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "gap:8px"
+      ],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    },
+    {
+      "id": "F40",
+      "sources": [
+        "<p class=gap:8px></p>"
+      ],
+      "expected_occurrences": [
+        {
+          "source": 0,
+          "token": "gap:8px",
+          "byte_offset": 9,
+          "byte_len": 7,
+          "context": "anywhere"
+        }
+      ],
+      "expected_build_tokens": [
+        "gap:8px"
+      ],
+      "expected_errors": [],
+      "expected_css": null,
+      "baseline_delta": false
+    }
+  ]
+}

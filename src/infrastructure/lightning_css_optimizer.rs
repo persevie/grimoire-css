@@ -1,29 +1,55 @@
-//! CSS optimization and minification implementation using the LightningCSS engine.
+//! CSS output through the LightningCSS engine.
 //!
-//! This module provides browser-aware CSS optimization through `.browserslistrc` configuration,
-//! handling both file-based and in-memory CSS processing.
+//! Plain mode (the default build) checks that the generated CSS parses and writes it unchanged. Optimize mode
+//! (`build --optimize` or `"optimize": true`) minifies and rewrites it for browser targets: the project's
+//! `.browserslistrc` when it exists, otherwise fixed modern targets. The engine never creates `.browserslistrc`.
 
 use lightningcss::{
     stylesheet::{MinifyOptions, ParserOptions, StyleSheet},
     targets::{Browsers, Targets},
 };
-use std::{fs, path::Path};
+use std::path::Path;
 
-use crate::{
-    buffer::add_message,
-    core::{CssOptimizer, GrimoireCssError},
+use crate::core::{
+    CssOptimizer, GrimoireCssError,
+    source_store::{DirectorySelection, SourceRole, SourceStore},
 };
 
-/// CSS optimizer implementation using the LightningCSS engine.
-///
-/// Handles CSS optimization and minification while respecting browser compatibility
-/// settings defined in `.browserslistrc`. Creates a default configuration if none exists.
+/// Targets of `--optimize` without a `.browserslistrc`: the browsers that Tailwind CSS v4 supports
+/// (Safari 16.4, Chrome 111, Firefox 128), so modern features such as `system-ui` stay as written.
+const MODERN_TARGETS: Browsers = Browsers {
+    android: None,
+    chrome: Some(111 << 16),
+    edge: None,
+    firefox: Some(128 << 16),
+    ie: None,
+    ios_saf: Some((16 << 16) | (4 << 8)),
+    opera: None,
+    safari: Some((16 << 16) | (4 << 8)),
+    samsung: None,
+};
+
+enum Mode {
+    /// Check that the CSS parses; write it as generated.
+    Plain,
+    /// Minify and rewrite for the targets.
+    Optimize {
+        targets: Targets,
+        printer_minify: bool,
+    },
+}
+
+/// CSS output through LightningCSS: plain (checked, unchanged) or optimized for browser targets.
 pub struct LightningCssOptimizer {
-    targets: Targets,
-    printer_minify: bool,
+    mode: Mode,
 }
 
 impl LightningCssOptimizer {
+    /// Plain mode: the default build, `explain` and the analyzer.
+    pub fn plain() -> Self {
+        Self { mode: Mode::Plain }
+    }
+
     fn from_content(
         browserslist_content: &str,
         printer_minify: bool,
@@ -31,88 +57,110 @@ impl LightningCssOptimizer {
         let browsers = Browsers::from_browserslist(browserslist_content.lines()).map_err(|e| {
             GrimoireCssError::InvalidInput(format!("Failed to parse browserslist: {e}"))
         })?;
+        Ok(Self::with_browsers(browsers, printer_minify))
+    }
 
-        Ok(Self {
-            targets: Targets {
-                browsers,
-                include: Default::default(),
-                exclude: Default::default(),
+    fn with_browsers(browsers: Option<Browsers>, printer_minify: bool) -> Self {
+        Self {
+            mode: Mode::Optimize {
+                targets: Targets {
+                    browsers,
+                    include: Default::default(),
+                    exclude: Default::default(),
+                },
+                printer_minify,
             },
-            printer_minify,
-        })
-    }
-
-    pub fn new(current_dir: &Path) -> Result<Self, GrimoireCssError> {
-        let browserslist_config_path = current_dir.join(".browserslistrc");
-
-        if !browserslist_config_path.exists() {
-            fs::write(&browserslist_config_path, "defaults")?;
-
-            add_message("Created missing '.browserslistrc' file with 'defaults'".to_string());
         }
-
-        let content = fs::read_to_string(&browserslist_config_path)?;
-
-        Self::from_content(&content, true)
     }
 
+    /// The optimizer of a disk build. Without `optimize` it is plain and reads no file. With `optimize` it
+    /// reads `.browserslistrc` when it exists, or records its absence (a later file is a settings change)
+    /// and uses the modern targets.
+    pub(crate) fn for_build(
+        current_dir: &Path,
+        store: &SourceStore,
+        optimize: bool,
+    ) -> Result<Self, GrimoireCssError> {
+        if !optimize {
+            return Ok(Self::plain());
+        }
+        let path = current_dir.join(".browserslistrc");
+        if path.try_exists()? {
+            let (_, source) = store.capture(&path, SourceRole::Browserslist)?;
+            return Self::from_content(
+                source.content().expect("captured browserslist").as_str(),
+                true,
+            );
+        }
+        let entries = store.directory_entries(current_dir)?;
+        store.observe_directory(current_dir, DirectorySelection::Browserslist, &entries)?;
+        Ok(Self::with_browsers(Some(MODERN_TARGETS), true))
+    }
+
+    /// Optimize mode with explicit browserslist queries (in-memory builds and sessions).
     pub fn new_from(browserslist_content: &str) -> Result<Self, GrimoireCssError> {
         Self::from_content(browserslist_content, true)
-    }
-
-    #[cfg(feature = "analyzer")]
-    pub fn new_from_with_printer_minify(
-        browserslist_content: &str,
-        printer_minify: bool,
-    ) -> Result<Self, GrimoireCssError> {
-        Self::from_content(browserslist_content, printer_minify)
     }
 }
 
 impl CssOptimizer for LightningCssOptimizer {
-    /// Optimizes and minifies raw CSS input using `lightningcss`.
-    ///
-    /// This method parses the raw CSS string, applies the specified minification and optimization
-    /// options, and returns the final optimized CSS output. It leverages the browser targets
-    /// that were set up during initialization.
-    ///
-    /// # Arguments
-    ///
-    /// * `raw_css` - The raw CSS string to be optimized.
-    ///
-    /// # Returns
-    ///
-    /// Returns a `Result` containing the optimized CSS string or a `GrimoireCSSError` if optimization fails.
+    fn settings_identity(&self) -> Option<String> {
+        Some(match &self.mode {
+            Mode::Plain => "lightningcss;plain;parser=default".to_string(),
+            Mode::Optimize {
+                targets,
+                printer_minify,
+            } => format!(
+                "lightningcss;targets={targets:?};printer_minify={printer_minify};parser=default;unused_symbols=empty;printer=default"
+            ),
+        })
+    }
+
+    /// Returns the CSS to write: unchanged after a parse check in plain mode, minified and rewritten for the
+    /// targets in optimize mode.
     fn optimize(&self, raw_css: &str) -> Result<String, GrimoireCssError> {
-        let mut stylesheet = StyleSheet::parse(raw_css, ParserOptions::default()).map_err(|e| {
-            GrimoireCssError::OptimizationError(format!("Failed to parse CSS: {e}"))
-        })?;
+        let Mode::Optimize {
+            targets,
+            printer_minify,
+        } = &self.mode
+        else {
+            self.validate(raw_css)?;
+            return Ok(raw_css.to_string());
+        };
+        crate::core::css_parser_stack::run(raw_css, || {
+            let mut stylesheet =
+                StyleSheet::parse(raw_css, ParserOptions::default()).map_err(|e| {
+                    GrimoireCssError::OptimizationError(format!("Failed to parse CSS: {e}"))
+                })?;
 
-        // Apply minification and optimization based on the browser targets.
-        stylesheet
-            .minify(MinifyOptions {
-                targets: self.targets,
-                unused_symbols: Default::default(),
-            })
-            .map_err(|e| {
-                GrimoireCssError::OptimizationError(format!("Failed to minify CSS: {e}"))
-            })?;
+            stylesheet
+                .minify(MinifyOptions {
+                    targets: *targets,
+                    unused_symbols: Default::default(),
+                })
+                .map_err(|e| {
+                    GrimoireCssError::OptimizationError(format!("Failed to minify CSS: {e}"))
+                })?;
 
-        // Generate the final CSS as a string.
-        stylesheet
-            .to_css(lightningcss::printer::PrinterOptions {
-                minify: self.printer_minify,
-                ..Default::default()
-            })
-            .map(|res| res.code)
-            .map_err(|e| {
-                GrimoireCssError::OptimizationError(format!("Failed to generate CSS: {e}"))
-            })
+            stylesheet
+                .to_css(lightningcss::printer::PrinterOptions {
+                    minify: *printer_minify,
+                    ..Default::default()
+                })
+                .map(|res| res.code)
+                .map_err(|e| {
+                    GrimoireCssError::OptimizationError(format!("Failed to generate CSS: {e}"))
+                })
+        })
     }
 
     fn validate(&self, raw_css: &str) -> Result<(), GrimoireCssError> {
-        StyleSheet::parse(raw_css, ParserOptions::default())
-            .map(|_| ())
-            .map_err(|e| GrimoireCssError::OptimizationError(format!("Failed to parse CSS: {e}")))
+        crate::core::css_parser_stack::run(raw_css, || {
+            StyleSheet::parse(raw_css, ParserOptions::default())
+                .map(|_| ())
+                .map_err(|e| {
+                    GrimoireCssError::OptimizationError(format!("Failed to parse CSS: {e}"))
+                })
+        })
     }
 }

@@ -1,0 +1,213 @@
+{
+  "projects": [
+    {
+      "projectName": "forma",
+      "inputPaths": [
+        "*.html"
+      ],
+      "output": "dist/site.css",
+      "excludeImplicitInputs": true
+    }
+  ],
+  "shared": [
+    {
+      "output": "dist/base.css",
+      "reset": true,
+      "styles": [
+        "grimoire/tokens.css"
+      ]
+    }
+  ],
+  "variables": {
+    "brand": "#245c46",
+    "white": "#ffffff",
+    "night": "#101a17"
+  },
+  "areas": {
+    "tablet": "(width>=768px)",
+    "wide": "(width>=1000px)",
+    "still": "(prefers-reduced-motion:reduce)"
+  },
+  "clauses": {
+    "dark": "[data-theme=dark]_&",
+    "current": "&[aria-current=page]"
+  },
+  "tokens": "error",
+  "scrolls": [
+    {
+      "name": "page",
+      "spells": [
+        "font-family:system-ui,_sans-serif",
+        "font-size:$text-base",
+        "line-height:1.6",
+        "background-color:$paper",
+        "color:$ink",
+        "min-width:0"
+      ]
+    },
+    {
+      "name": "shell",
+      "spells": [
+        "width:100%",
+        "max-width:1440px",
+        "margin-inline:auto",
+        "padding-left:mrs($gutter-min_$gutter-max_$fluid-start_$fluid-end)",
+        "padding-right:mrs($gutter-min_$gutter-max_$fluid-start_$fluid-end)"
+      ]
+    },
+    {
+      "name": "section",
+      "spells": [
+        "padding-block:mfs($section-min_$section-max_$fluid-start_$fluid-end)"
+      ]
+    },
+    {
+      "name": "title",
+      "spells": [
+        "font-family:Georgia,_serif",
+        "font-weight:400",
+        "font-size:mfs($title-min_$title-max_$fluid-start_$fluid-end)",
+        "line-height:1.05",
+        "letter-spacing:-0.045em",
+        "text-wrap:balance"
+      ]
+    },
+    {
+      "name": "eyebrow",
+      "spells": [
+        "font-size:$text-xs",
+        "font-weight:650",
+        "letter-spacing:0.12em",
+        "text-transform:uppercase",
+        "color:$muted"
+      ]
+    },
+    {
+      "name": "focusable",
+      "spells": [
+        "outline:2px_solid_transparent",
+        "outline-offset:4px",
+        "{:focus-visible}outline-color:$brand",
+        "{$dark:focus-visible}outline-color:$ink"
+      ]
+    },
+    {
+      "name": "button",
+      "spells": [
+        "display:inline-flex",
+        "align-items:center",
+        "justify-content:center",
+        "gap:$space-2",
+        "min-height:48px",
+        "padding:$space-3_$space-5",
+        "border-radius:$button-radius",
+        "font-size:$text-sm",
+        "font-weight:600",
+        "text-decoration:none",
+        "cursor:pointer",
+        "transition:background-color_160ms,_color_160ms",
+        "still__transition:none"
+      ],
+      "extends": [
+        "focusable"
+      ]
+    },
+    {
+      "name": "primary",
+      "spells": [
+        "background-color:$brand",
+        "color:$white",
+        "{:hover}background-color:g-darken($brand_8)"
+      ],
+      "extends": [
+        "button"
+      ]
+    },
+    {
+      "name": "secondary",
+      "spells": [
+        "border:1px_solid_$line",
+        "background-color:$surface",
+        "color:$ink",
+        "{:hover}background-color:$paper"
+      ],
+      "extends": [
+        "button"
+      ]
+    },
+    {
+      "name": "card",
+      "spells": [
+        "padding:$space-6",
+        "border:1px_solid_$line",
+        "border-radius:$card-radius"
+      ]
+    },
+    {
+      "name": "tinted",
+      "spells": [
+        "background-color:g-mix($brand_$white_8)",
+        "{$dark}background-color:g-mix($brand_$night_18)"
+      ]
+    },
+    {
+      "name": "stack",
+      "spells": [
+        "display:flex",
+        "flex-direction:column",
+        "gap:$1"
+      ]
+    },
+    {
+      "name": "badge",
+      "spells": [
+        "display:inline-flex",
+        "align-items:center",
+        "gap:$space-2",
+        "padding:$space-1_$space-3",
+        "border-radius:$pill-radius",
+        "font-size:$text-xs",
+        "font-weight:600",
+        "color:$1",
+        "background-color:g-rgba($1_0.12)"
+      ]
+    },
+    {
+      "name": "nav-link",
+      "spells": [
+        "font-size:$text-sm",
+        "color:$muted",
+        "text-decoration:none",
+        "padding-block:$space-2",
+        "{:hover}color:$ink",
+        "{$current}color:$ink;text-decoration:underline;text-underline-offset:6px"
+      ],
+      "extends": [
+        "focusable"
+      ]
+    },
+    {
+      "name": "field",
+      "spells": [
+        "display:block",
+        "width:100%",
+        "min-height:48px",
+        "padding:$space-3_$space-4",
+        "border:1px_solid_$line",
+        "border-radius:$button-radius",
+        "background-color:$surface",
+        "color:$ink"
+      ],
+      "extends": [
+        "focusable"
+      ]
+    },
+    {
+      "name": "reveal",
+      "spells": [
+        "animation:fade-in_500ms_ease-out_both",
+        "still__animation:none"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Book a desk at Morrow. Choose a quiet morning or an afternoon of focused work, with coffee and flexible cancellation included.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%278%27 fill=%27%23192b23%27/%3E%3Cpath d=%27M8 29V12h5l7 10 7-10h5v17h-5V20l-7 9-7-9v9z%27 fill=%27white%27/%3E%3C/svg%3E">
+  <title>Book your day · Morrow workspace</title>
+  <link rel="stylesheet" href="dist/base.css">
+  <link rel="stylesheet" href="dist/site.css">
+  <script src="../app.js" defer></script>
+</head>
+<body class="page palette">
+  <div class="shell">
+    <header class="row justify-content:space-between;min-height:96px;border-bottom:1px_solid_$line">
+      <span class="font-size:24px;font-weight:750;letter-spacing:-1px" aria-label="Morrow workspace">morrow<span aria-hidden="true">↗</span></span>
+      <div class="row"><span class="font-size:13px;color:$muted">Member space</span><button type="button" id="theme" class="quiet" aria-pressed="false">Dark mode</button></div>
+    </header>
+    <main>
+      <section class="padding-block:48px_32px" aria-labelledby="page-title">
+        <p class="eyebrow">A little room to do your best work</p>
+        <h1 id="page-title" class="heading margin-top:16px;margin-bottom:20px;max-width:680px">Your desk.<br>Your kind of day.</h1>
+        <p class="font-size:18px;color:$muted;max-width:560px">A light-filled corner, good coffee, and a few uninterrupted hours. Make yourself at home.</p>
+      </section>
+      <div id="layout" class="display:grid;gap:28px wide__grid-template-columns:minmax(0,1.2fr)_minmax(0,1fr)">
+        <div class="stack:24px min-width:0">
+          <section id="room" class="card background-color:var(--surface);box-shadow:0_12px_48px_var(--shadow)" aria-labelledby="room-title">
+            <div class="row justify-content:space-between;flex-wrap:wrap"><h2 id="room-title" class="font-size:24px;font-weight:600;line-height:1.2">The garden room</h2><span id="availability" class="available">● &nbsp; 4 desks available</span></div>
+            <div class="display:grid;grid-template-columns:repeat(3,1fr);gap:28px;padding:36px_8px;border-block:1px_solid_var(--edge);margin-block:24px" role="img" aria-label="Six individual desks arranged in a bright shared room">
+              <div class="display:flex;align-items:center;flex-direction:column;gap:8px"><span class="seat"></span><span class="width:100%;max-width:100px;height:48px;border-radius:8px;background-color:$panel;border:1px_solid_var(--edge)"></span><span class="seat"></span></div>
+              <div class="display:flex;align-items:center;flex-direction:column;gap:8px"><span class="seat"></span><span class="width:100%;max-width:100px;height:48px;border-radius:8px;background-color:$panel;border:1px_solid_var(--edge)"></span><span class="seat"></span></div>
+              <div class="display:flex;align-items:center;flex-direction:column;gap:8px"><span class="seat"></span><span class="width:100%;max-width:100px;height:48px;border-radius:8px;background-color:$panel;border:1px_solid_var(--edge)"></span><span class="seat"></span></div>
+            </div>
+            <div class="row justify-content:space-between;font-size:13px;color:$muted;flex-wrap:wrap"><span>Ground floor · Natural light</span><span>Quiet space · Fast Wi-Fi</span></div>
+          </section>
+          <aside id="note" class="card padding-left:32px" aria-labelledby="note-title">
+            <h2 id="note-title" class="font-size:14px;font-weight:600;margin-bottom:12px">Space to change your mind</h2>
+            <p class="margin-top:8px;font-size:14px;color:$muted">Plans move. Cancel up to 24 hours before your visit and your day credit comes straight back.</p>
+          </aside>
+        </div>
+        <section class="card align-self:start" aria-labelledby="booking-title">
+          <div class="row justify-content:space-between;flex-wrap:wrap"><h2 id="booking-title" class="font-size:24px;font-weight:600;line-height:1.2">Make it your day</h2><span class="eyebrow">Day pass</span></div>
+          <form id="booking" class="stack:24px margin-top:28px">
+            <div><p class="font-size:14px;font-weight:600;margin-bottom:12px">Your visit</p><div id="visit-date" class="row padding:16px padding-left:24px justify-content:space-between;border:1px_solid_$line;border-radius:10px"><time datetime="2026-11-19">Thursday, 19 November</time><span class="font-size:13px;color:$muted">2026</span></div></div>
+            <fieldset><legend class="font-size:14px;font-weight:600;margin-bottom:12px">Choose an arrival time</legend>
+              <div class="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+                <button class="slot padding:12px_4px" type="button" data-slot="09:00" aria-pressed="true">09:00</button>
+                <button class="slot padding:12px_4px" type="button" data-slot="13:00" aria-pressed="false">13:00</button>
+                <button class="slot padding:12px_4px" type="button" data-slot="17:00" aria-pressed="false" disabled aria-label="17:00, fully booked">17:00</button>
+              </div>
+              <p class="margin-top:8px;font-size:14px;color:$muted">Stay until 18:00. Coffee and tea are on us.</p>
+            </fieldset>
+            <dl class="stack:12px padding-block:20px;border-block:1px_solid_$line;font-size:14px"><div class="row justify-content:space-between;flex-wrap:wrap"><dt>One desk · One day</dt><dd>£24.00</dd></div><div class="row justify-content:space-between;flex-wrap:wrap"><dt>Total, including VAT</dt><dd class="font-size:22px;font-weight:650">£24.00</dd></div></dl>
+            <button id="confirm" class="primary width:100%" type="submit">Confirm reservation <span aria-hidden="true">&nbsp;↗</span></button>
+            <p class="font-size:13px;color:$muted">No payment is taken in this interactive preview.</p>
+          </form>
+        </section>
+      </div>
+      <section id="receipt" class="card background-color:var(--selected);color:var(--accent-text);margin-top:24px" role="status" hidden><h2 class="font-size:24px;font-weight:600;line-height:1.2">Your space is ready.</h2><p id="receipt-text"></p></section>
+    </main>
+    <footer class="row justify-content:space-between;flex-wrap:wrap;padding-block:40px;font-size:12px;color:$muted"><p>Morrow workspace · London</p><a class="focusable color:var(--accent-text);text-underline-offset:4px" href="#note-title">Flexible cancellation</a><span>Built with Grimoire CSS</span></footer>
+  </div>
+</body>
+</html>

@@ -1,4 +1,6 @@
-use crate::core::Color;
+use cssparser::{ParseError, ParseErrorKind, Parser, ParserInput, Token};
+
+use crate::core::{Color, GrimoireCssError, css_parser_stack, input_limits};
 
 /// A handler function type for spell color transformations.
 ///
@@ -68,74 +70,119 @@ pub fn list_spell_color_functions() -> Vec<(&'static str, &'static str)> {
     out
 }
 
-/// Attempts to parse the input string (e.g. `g-lighten(#ff0000 10)`) as a spell color function call.
-/// If parsing succeeds, it invokes the corresponding color handler and returns a hex representation
-/// of the resulting color.
-///
-/// # Arguments
-///
-/// * `adapted_target` - A string slice in the form of `"g-func(...)"`,
-///   for example: `"g-lighten(#ff0000 10)"`.
-///
-/// # Returns
-///
-/// * `Some(String)` containing the resulting color in hex form (e.g., `"#808080"`),
-///   if parsing and the color transformation succeed.
-/// * `None` if the string is not in a valid format, or the color transformation failed.
-pub fn try_handle_color_function(
-    adapted_target: &str,
-) -> Result<Option<String>, crate::core::GrimoireCssError> {
-    let Some((func_name, args_str)) = parse_function_call(adapted_target) else {
+/// Resolve registered calls in an adapted CSS value. None leaves it unchanged.
+pub(super) fn resolve_color_functions(value: &str) -> Result<Option<String>, GrimoireCssError> {
+    if !value.contains('(') || !value.contains("g-") {
         return Ok(None);
-    };
-
-    let Some((_, handler)) = SPELL_COLOR_FUNCTIONS
-        .iter()
-        .find(|(name, _)| *name == func_name)
-    else {
-        return Ok(None);
-    };
-
-    let args: Vec<&str> = if args_str.is_empty() {
-        Vec::new()
-    } else {
-        args_str
-            .split(' ')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect()
-    };
-
-    if let Some(result_color) = handler(&args) {
-        return Ok(Some(result_color.to_hex_string()));
     }
 
-    let expected_usage = expected_usage(func_name);
-
-    Err(crate::core::GrimoireCssError::InvalidInput(format!(
-        "Invalid arguments for Grimoire color function '{func_name}'.\nExpected: {expected_usage}\nGot: '{adapted_target}'"
-    )))
+    css_parser_stack::run(value, || {
+        let mut source = ParserInput::new(value);
+        let mut output = String::new();
+        let mut copied = 0;
+        resolve_tokens(
+            &mut Parser::new(&mut source),
+            value,
+            &mut output,
+            &mut copied,
+            0,
+        )
+        .map_err(|error| match error.kind {
+            ParseErrorKind::Custom(error) => error,
+            ParseErrorKind::Basic(_) => GrimoireCssError::InvalidInput(
+                "Could not read the CSS value containing a Grimoire color function".into(),
+            ),
+        })?;
+        if copied == 0 {
+            return Ok(None);
+        }
+        output.push_str(&value[copied..]);
+        Ok(Some(output))
+    })
 }
 
-/// Parses a string like `"g-func(arg1 arg2)"` and returns a tuple `( "g-func", "arg1 arg2" )`.
-///
-/// # Arguments
-///
-/// * `input` - The raw string to parse.
-///
-/// # Returns
-///
-/// * `Some((func_name, args_str))` if the string contains a function call with parentheses.
-/// * `None` otherwise.
-fn parse_function_call(input: &str) -> Option<(&str, &str)> {
-    let open_paren = input.find('(')?;
-    let close_paren = input.rfind(')')?;
-    if close_paren <= open_paren {
-        return None;
+fn resolve_tokens<'i>(
+    input: &mut Parser<'i, '_>,
+    value: &str,
+    output: &mut String,
+    copied: &mut usize,
+    depth: usize,
+) -> Result<(), ParseError<'i, GrimoireCssError>> {
+    loop {
+        let start = input.position();
+        let (color_function, is_url) = match input.next_including_whitespace_and_comments() {
+            Ok(Token::Function(name)) => (
+                SPELL_COLOR_FUNCTIONS.iter().find(|(registered, _)| {
+                    *registered == name.as_ref()
+                        && value[start.byte_index()..]
+                            .strip_prefix(registered)
+                            .is_some_and(|tail| tail.starts_with('('))
+                }),
+                name.eq_ignore_ascii_case("url"),
+            ),
+            Ok(Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock) => {
+                (None, false)
+            }
+            Ok(_) => continue,
+            Err(_) => return Ok(()),
+        };
+        if depth == input_limits::MAX_NESTING {
+            let offset = start.byte_index();
+            return Err(input.new_custom_error(input_limits::exceeded(
+                "CSS nesting",
+                input_limits::MAX_NESTING,
+                (offset, offset),
+            )));
+        }
+
+        if is_url || color_function.is_some() {
+            let (args, args_end) = input.parse_nested_block(|nested| {
+                let start = nested.position();
+                while nested.next_including_whitespace_and_comments().is_ok() {}
+                Ok((nested.slice_from(start), nested.position().byte_index()))
+            })?;
+            if let Some(&(name, handler)) = color_function {
+                let call = input.slice_from(start);
+                let end = input.position().byte_index();
+                let color = (end == args_end + 1)
+                    .then(|| resolve_color_call(handler, args))
+                    .flatten()
+                    .ok_or_else(|| input.new_custom_error(invalid_arguments(name, call)))?;
+                output.push_str(&value[*copied..start.byte_index()]);
+                output.push_str(&color.to_hex_string());
+                // A closing parenthesis separates tokens. A hex color can merge with
+                // the next token, for example a percentage in a gradient stop.
+                if value.as_bytes().get(end).is_some_and(|next| {
+                    next.is_ascii_alphanumeric()
+                        || !next.is_ascii()
+                        || matches!(next, b'-' | b'_' | b'\\' | b'\0')
+                }) {
+                    output.push(' ');
+                }
+                *copied = end;
+            }
+        } else {
+            input.parse_nested_block(|nested| {
+                resolve_tokens(nested, value, output, copied, depth + 1)
+            })?;
+        }
     }
-    let func_name = &input[..open_paren].trim();
-    let args_str = &input[open_paren + 1..close_paren].trim();
-    Some((func_name, args_str))
+}
+
+fn resolve_color_call(handler: SpellColorFunc, args: &str) -> Option<Color> {
+    let args: Vec<&str> = args
+        .split(' ')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    handler(&args)
+}
+
+fn invalid_arguments(name: &str, call: &str) -> GrimoireCssError {
+    let expected = expected_usage(name);
+    GrimoireCssError::InvalidInput(format!(
+        "Invalid arguments for Grimoire color function '{name}'.\nExpected: {expected}\nGot: '{call}'"
+    ))
 }
 
 // ------------------------------------------------------------------------
@@ -167,6 +214,11 @@ fn handle_complement(args: &[&str]) -> Option<Color> {
     Some(base_color.complement())
 }
 
+/// A percent: a number, or a number with `%` as in Sass. `10` and `10%` are the same.
+fn percent(value: &str) -> Option<f32> {
+    value.strip_suffix('%').unwrap_or(value).parse::<f32>().ok()
+}
+
 /// Processes `g-invert(color [weight])`.
 ///
 /// * First argument is a color.
@@ -179,7 +231,7 @@ fn handle_invert(args: &[&str]) -> Option<Color> {
     }
     let base_color = Color::try_from_str(args[0])?;
     let weight = if args.len() > 1 {
-        args[1].parse::<f32>().ok()
+        percent(args[1])
     } else {
         None
     };
@@ -196,7 +248,7 @@ fn handle_mix(args: &[&str]) -> Option<Color> {
     }
     let c1 = Color::try_from_str(args[0])?;
     let c2 = Color::try_from_str(args[1])?;
-    let w = args[2].parse::<f32>().ok()?;
+    let w = percent(args[2])?;
 
     Some(Color::mix(c1, c2, w))
 }
@@ -271,12 +323,12 @@ fn handle_scale_color(args: &[&str]) -> Option<Color> {
     }
     let base_color = Color::try_from_str(args[0])?;
 
-    let red_scale = args.get(1).and_then(|v| v.parse::<f32>().ok());
-    let green_scale = args.get(2).and_then(|v| v.parse::<f32>().ok());
-    let blue_scale = args.get(3).and_then(|v| v.parse::<f32>().ok());
-    let saturation_scale = args.get(4).and_then(|v| v.parse::<f32>().ok());
-    let lightness_scale = args.get(5).and_then(|v| v.parse::<f32>().ok());
-    let alpha_scale = args.get(6).and_then(|v| v.parse::<f32>().ok());
+    let red_scale = args.get(1).and_then(|v| percent(v));
+    let green_scale = args.get(2).and_then(|v| percent(v));
+    let blue_scale = args.get(3).and_then(|v| percent(v));
+    let saturation_scale = args.get(4).and_then(|v| percent(v));
+    let lightness_scale = args.get(5).and_then(|v| percent(v));
+    let alpha_scale = args.get(6).and_then(|v| percent(v));
 
     Some(base_color.scale_color(
         red_scale,
@@ -310,7 +362,7 @@ fn handle_lighten(args: &[&str]) -> Option<Color> {
         return None;
     }
     let base_color = Color::try_from_str(args[0])?;
-    let amt = args[1].parse::<f32>().ok()?;
+    let amt = percent(args[1])?;
     Some(base_color.lighten(amt))
 }
 
@@ -323,7 +375,7 @@ fn handle_darken(args: &[&str]) -> Option<Color> {
         return None;
     }
     let base_color = Color::try_from_str(args[0])?;
-    let amt = args[1].parse::<f32>().ok()?;
+    let amt = percent(args[1])?;
     Some(base_color.darken(amt))
 }
 
@@ -336,7 +388,7 @@ fn handle_saturate(args: &[&str]) -> Option<Color> {
         return None;
     }
     let base_color = Color::try_from_str(args[0])?;
-    let amt = args[1].parse::<f32>().ok()?;
+    let amt = percent(args[1])?;
     Some(base_color.saturate(amt))
 }
 
@@ -349,7 +401,7 @@ fn handle_desaturate(args: &[&str]) -> Option<Color> {
         return None;
     }
     let base_color = Color::try_from_str(args[0])?;
-    let amt = args[1].parse::<f32>().ok()?;
+    let amt = percent(args[1])?;
     Some(base_color.desaturate(amt))
 }
 
@@ -420,56 +472,93 @@ mod tests {
 
     #[test]
     fn test_grayscale_red() {
-        // #ff0000 => h=0, s=100, l=50 => grayscale => #808080
-        let res = try_handle_color_function("g-grayscale(#ff0000)");
+        // #ff0000 => h:0, s=100, l:50 => grayscale => #808080
+        let res = resolve_color_functions("g-grayscale(#ff0000)");
         assert_hex_eq(res, "#808080");
     }
 
     #[test]
     fn test_complement_red() {
-        // #ff0000 => complement => h=180 => #00ffff
-        let res = try_handle_color_function("g-complement(#ff0000)");
+        // #ff0000 => complement => h:180 => #00ffff
+        let res = resolve_color_functions("g-complement(#ff0000)");
         assert_hex_eq(res, "#00ffff");
     }
 
     #[test]
     fn test_invert_default() {
         // invert(#ffffff) => black => #000000
-        let res = try_handle_color_function("g-invert(#ffffff)");
+        let res = resolve_color_functions("g-invert(#ffffff)");
         assert_hex_eq(res, "#000000");
     }
 
     #[test]
     fn test_invert_with_weight() {
         // invert(#ffffff 50) => halfway between white and black => #808080
-        let res = try_handle_color_function("g-invert(#ffffff 50)");
+        let res = resolve_color_functions("g-invert(#ffffff 50)");
         assert_hex_eq(res, "#808080");
     }
 
     #[test]
     fn test_mix_half() {
         // mix(#ff0000 #0000ff 50) => halfway => #800080
-        let res = try_handle_color_function("g-mix(#ff0000 #0000ff 50)");
+        let res = resolve_color_functions("g-mix(#ff0000 #0000ff 50)");
         assert_hex_eq(res, "#800080");
     }
 
     #[test]
     fn test_lighten_red() {
         // lighten(#ff0000 10) => increases lightness => #ff3333
-        let res = try_handle_color_function("g-lighten(#ff0000 10)");
+        let res = resolve_color_functions("g-lighten(#ff0000 10)");
         assert_hex_eq(res, "#ff3333");
     }
 
     #[test]
     fn test_invalid_spell_function() {
-        let res = try_handle_color_function("g-unknown(#fff)");
+        let res = resolve_color_functions("g-unknown(#fff)");
         assert_eq!(res.unwrap(), None);
     }
 
     #[test]
     fn test_invalid_args() {
         // e.g. "g-grayscale()" with no args
-        let res = try_handle_color_function("g-grayscale()");
+        let res = resolve_color_functions("g-grayscale()");
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn keeps_literals_and_only_replaces_registered_function_tokens() {
+        for value in [
+            "'g-rgba(#124060 0.4)'",
+            "url('g-rgba(#124060 0.4)')",
+            "url(g-rgba%28example%29)",
+            "red /* g-rgba(#124060 0.4) */",
+            r"g\-rgba(#124060 0.4), g-unknown(#fff)",
+        ] {
+            assert_eq!(resolve_color_functions(value).unwrap(), None, "{value}");
+        }
+        assert_hex_eq(
+            resolve_color_functions("url('g-rgba') g-rgba(#124060 0.4)"),
+            "url('g-rgba') #12406066",
+        );
+    }
+
+    #[test]
+    fn resolves_calls_at_the_supported_nesting_depth() {
+        let value = |depth: usize| {
+            format!(
+                "{}g-rgba(#124060 0.4){}",
+                "fn(".repeat(depth),
+                ")".repeat(depth)
+            )
+        };
+        let max = input_limits::MAX_NESTING;
+        assert_hex_eq(
+            resolve_color_functions(&value(max - 1)),
+            &format!("{}#12406066{}", "fn(".repeat(max - 1), ")".repeat(max - 1)),
+        );
+        assert!(matches!(
+            resolve_color_functions(&value(max)),
+            Err(GrimoireCssError::ResourceLimit { .. })
+        ));
     }
 }

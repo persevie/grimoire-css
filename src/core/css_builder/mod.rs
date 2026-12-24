@@ -1,17 +1,10 @@
-//! The CSS builder module provides flexible CSS generation and processing.
-//!
-//! Each builder implementation offers:
-//! - CSS generation from spells
-//! - CSS optimization
-//! - Configurable output handling
-//!
-//! Available implementations:
-//! - [`CssBuilderFs`] - File system-based with persistent storage
-//! - [`CssBuilderInMemory`] - Entirely in-memory
+//! Filesystem and in-memory builds share spell expansion and CSS generation.
 
 mod css_builder_base;
-mod css_builder_fs;
-mod css_builder_in_memory;
+pub(crate) use css_builder_base::media_query_min_width;
+pub(crate) mod css_builder_fs;
+pub(crate) mod css_builder_in_memory;
+mod generation_cache;
 
 pub use css_builder_base::*;
 pub use css_builder_fs::*;

@@ -1,1 +1,1 @@
-> For the best experience and access to online playground and transmutator (aka **Desk**), please visit the [Grimoire CSS site](https://grimoirecss.com). The documentation is the same in both places.
+> Try the [Playground and Transmutator](https://grimoirecss.com/#try-it-live) to compile HTML or convert CSS in your browser.

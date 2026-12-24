@@ -24,13 +24,13 @@ fn inline_api_is_typed_source_ordered_and_json_compatible() {
             scrolls: vec![
                 TransmutedScroll {
                     name: "button".into(),
-                    spells: vec!["display=flex".into(), "color=red".into()],
-                    oneliner: Some("display=flex color=red".into()),
+                    spells: vec!["display:flex".into(), "color:red".into()],
+                    oneliner: Some("display:flex color:red".into()),
                 },
                 TransmutedScroll {
                     name: "card".into(),
-                    spells: vec!["{:hover}padding=1rem".into()],
-                    oneliner: Some("{:hover}padding=1rem".into()),
+                    spells: vec!["{:hover}padding:1rem".into()],
+                    oneliner: Some("{:hover}padding:1rem".into()),
                 },
             ],
         }
@@ -39,8 +39,8 @@ fn inline_api_is_typed_source_ordered_and_json_compatible() {
         serde_json::to_value(&result).unwrap(),
         json!({
             "scrolls": [
-                {"name":"button","spells":["display=flex","color=red"],"oneliner":"display=flex color=red"},
-                {"name":"card","spells":["{:hover}padding=1rem"],"oneliner":"{:hover}padding=1rem"}
+                {"name":"button","spells":["display:flex","color:red"],"oneliner":"display:flex color:red"},
+                {"name":"card","spells":["{:hover}padding:1rem"],"oneliner":"{:hover}padding:1rem"}
             ]
         })
     );
@@ -93,7 +93,7 @@ fn path_api_treats_glob_metacharacters_in_root_as_literal_path_characters() {
         transmute_paths(&root, &["*.css".to_string()], TransmuteOptions::default()).unwrap();
 
     assert_eq!(result.scrolls[0].name, "rooted");
-    assert_eq!(result.scrolls[0].spells, ["display=grid"]);
+    assert_eq!(result.scrolls[0].spells, ["display:grid"]);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn invalid_css_and_already_grimoire_spell_classes_produce_no_fake_scrolls() {
     ));
     assert!(matches!(
         transmute_css(
-            r#".display\=flex { color: red; }"#,
+            r#".display\:flex { color: red; }"#,
             TransmuteOptions::default()
         ),
         Err(GrimoireCssError::InvalidInput(_))
@@ -145,7 +145,7 @@ fn final_declaration_does_not_require_a_trailing_semicolon() {
     )
     .unwrap();
 
-    assert_eq!(result.scrolls[0].spells, ["color=red", "display=flex"]);
+    assert_eq!(result.scrolls[0].spells, ["color:red", "display:flex"]);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn migration_preserves_simple_media_and_child_class_selectors() {
     .unwrap();
     assert_eq!(
         media.scrolls[0].spells,
-        ["(min-width:_768px)__{:hover}color=red"]
+        ["(min-width:_768px)__{:hover}color:red"]
     );
 
     let uppercase_media = transmute_css(
@@ -239,7 +239,7 @@ fn migration_preserves_simple_media_and_child_class_selectors() {
         TransmuteOptions::default(),
     )
     .unwrap();
-    assert_eq!(uppercase_media.scrolls[0].spells, ["print__color=black"]);
+    assert_eq!(uppercase_media.scrolls[0].spells, ["print__color:black"]);
 
     let media_list = transmute_css(
         "@media print, screen and (min-width: 768px) { .card { color: red; } }",
@@ -248,7 +248,7 @@ fn migration_preserves_simple_media_and_child_class_selectors() {
     .unwrap();
     assert_eq!(
         media_list.scrolls[0].spells,
-        ["print,_screen_and_(min-width:_768px)__color=red"]
+        ["print,_screen_and_(min-width:_768px)__color:red"]
     );
 
     let selector = transmute_css(
@@ -260,8 +260,8 @@ fn migration_preserves_simple_media_and_child_class_selectors() {
     assert_eq!(
         selector.scrolls[0].spells,
         [
-            r#"{_>_.item::before}content="x""#,
-            "{_>_.item::before}display=block"
+            r#"{_>_.item::before}content:"x""#,
+            "{_>_.item::before}display:block"
         ]
     );
 }
@@ -295,15 +295,15 @@ fn file_mode_uses_css_tokens_for_comments_and_matches_inline_strings() {
                 TransmutedScroll {
                     name: "card".into(),
                     spells: vec![
-                        "(min-width:_768px)__color=red".into(),
-                        "(min-width:_768px)__display=flex".into(),
-                        "(min-width:_768px)__padding=1rem".into(),
+                        "(min-width:_768px)__color:red".into(),
+                        "(min-width:_768px)__display:flex".into(),
+                        "(min-width:_768px)__padding:1rem".into(),
                     ],
                     oneliner: None,
                 },
                 TransmutedScroll {
                     name: "label".into(),
-                    spells: vec![r#"{::before}content="/*_keep_me_*/""#.into()],
+                    spells: vec![r#"{::before}content:"/*_keep_me_*/""#.into()],
                     oneliner: None,
                 },
             ],
@@ -314,12 +314,12 @@ fn file_mode_uses_css_tokens_for_comments_and_matches_inline_strings() {
 #[test]
 fn migration_preserves_compound_and_descendant_selectors() {
     for (css, name, expected) in [
-        (".card.active { color: red; }", "card", "{.active}color=red"),
-        (".card .child { color: red; }", "card", "{_.child}color=red"),
+        (".card.active { color: red; }", "card", "{.active}color:red"),
+        (".card .child { color: red; }", "card", "{_.child}color:red"),
         (
             ".menu > .item::before { display: block; }",
             "menu",
-            "{_>_.item::before}display=block",
+            "{_>_.item::before}display:block",
         ),
     ] {
         let result = transmute_css(css, TransmuteOptions::default()).unwrap();
@@ -337,7 +337,7 @@ fn migration_preserves_media_for_every_selector_and_nested_conditions() {
     )
     .unwrap();
     for scroll in result.scrolls {
-        assert_eq!(scroll.spells, ["print__color=red"]);
+        assert_eq!(scroll.spells, ["print__color:red"]);
     }
     let result = transmute_css(
         "@media print { @media (min-width: 768px) { .card { color: red; } } }",
@@ -350,10 +350,44 @@ fn migration_preserves_media_for_every_selector_and_nested_conditions() {
 }
 
 #[test]
+fn migration_writes_at_rules_as_an_area_chain() {
+    let result = transmute_css(
+        "@container (width >= 480px) { .a { row-gap: 1px; } } \
+         @supports (display: grid) { @media (min-width: 768px) { .b { padding-top: 2px; } } } \
+         @layer utilities { .c:hover { column-gap: 3px; } }",
+        TransmuteOptions::default(),
+    )
+    .unwrap();
+    let spells: Vec<_> = result
+        .scrolls
+        .iter()
+        .map(|scroll| (scroll.name.as_str(), scroll.spells[0].as_str()))
+        .collect();
+    assert_eq!(
+        spells,
+        [
+            ("a", "@container_(width_>=_480px)__row-gap:1px"),
+            (
+                "b",
+                "(min-width:_768px)__@supports_(display:_grid)__padding-top:2px"
+            ),
+            ("c", "@layer_utilities__{:hover}column-gap:3px"),
+        ]
+    );
+    for (_, spell) in spells {
+        assert!(
+            grimoire_css_lib::Spell::new(spell, &Default::default(), &None, (0, 0), None)
+                .unwrap()
+                .is_some(),
+            "{spell}"
+        );
+    }
+}
+
+#[test]
 fn migration_rejects_unsupported_rules_instead_of_returning_partial_css() {
     for rule in [
-        "@layer utilities { .hidden { display: none; } }",
-        "@supports (display: grid) { .grid { display: grid; } }",
+        "@font-face { font-family: x; src: url(x.woff2); }",
         "@keyframes spin { from { opacity: 0; } to { opacity: 1; } }",
         "@import 'theme.css';",
         "h1 { color: red; }",
@@ -370,7 +404,25 @@ fn migration_rejects_unsupported_rules_instead_of_returning_partial_css() {
 fn migration_preserves_token_boundaries_around_comments() {
     let result =
         transmute_css(".card { margin: 1px/**/2px; }", TransmuteOptions::default()).unwrap();
-    assert_eq!(result.scrolls[0].spells, ["margin=1px/**/2px"]);
+    assert_eq!(result.scrolls[0].spells, ["margin:1px/**/2px"]);
+}
+
+#[test]
+fn a_run_of_whitespace_in_a_value_becomes_one_space() {
+    let css = ".a { font-family: Menlo, Monaco,\n    Consolas; margin: 1px \t 2px;\r\n \
+               content: \"a  b\"; animation-timeline: --a\\26  \t --b, --c\\26\r\nd; }";
+    let result = transmute_css(css, TransmuteOptions::default()).unwrap();
+
+    assert_eq!(
+        result.scrolls[0].spells,
+        [
+            "font-family:Menlo,_Monaco,_Consolas",
+            "margin:1px_2px",
+            // A string keeps its spaces. The first space after an escape ends the escape.
+            "content:\"a__b\"",
+            "animation-timeline:--a\\26__--b,_--c\\26_d",
+        ]
+    );
 }
 
 #[test]
@@ -380,14 +432,14 @@ fn comments_between_selector_parts_do_not_create_descendant_combinators() {
         TransmuteOptions::default(),
     )
     .unwrap();
-    assert_eq!(result.scrolls[0].spells, ["{.active}color=red"]);
+    assert_eq!(result.scrolls[0].spells, ["{.active}color:red"]);
 }
 
 #[test]
 fn inline_migration_rejects_names_the_engine_cannot_invoke() {
     for css in [
         r#".a\:b {color:red}"#,
-        r#".\31 23 {color:red}"#,
+        r#".color\:red {background:blue} .a{margin:1px}"#,
         ".a__b {color:red}",
         ".foo\u{00a0}bar {color:red}",
         r".foo\a0 bar {color:red}",
@@ -422,7 +474,7 @@ fn empty_custom_properties_are_valid_but_empty_normal_properties_are_not() {
         ".card {--empty:/**/;}",
     ] {
         let result = transmute_css(css, TransmuteOptions::default()).unwrap();
-        assert_eq!(result.scrolls[0].spells, ["--empty="]);
+        assert_eq!(result.scrolls[0].spells, ["--empty:"]);
     }
     assert!(transmute_css(".card {color:}", TransmuteOptions::default()).is_err());
     assert!(transmute_css(".card {--:}", TransmuteOptions::default()).is_err());
@@ -443,6 +495,11 @@ fn migration_rejects_cascade_dependencies_between_scrolls() {
         ".a{font:12px serif}.b{font-kerning:none}",
         ".a{color:red!important}.b{color:blue!important}",
         "@media print {.a{color:red}} .b{color:blue}",
+        "@layer utilities {.b{color:blue}.a{color:red}}",
+        "@layer first {.b.hot{color:red}} @layer second {.a{color:blue}}",
+        "@layer first {.b.hot{color:red!important}} @layer second {.a{color:blue!important}}",
+        "@supports (display:grid) {.a{color:red}.b{color:blue}}",
+        "@container (width>1px) {.a{color:red}.b{color:blue}}",
         ".a .child{color:red}.b .child{color:blue}",
         ".a:hover{color:red}.b:focus{color:blue}",
     ] {
@@ -456,9 +513,134 @@ fn migration_rejects_cascade_dependencies_between_scrolls() {
 }
 
 #[test]
+fn migration_accepts_scrolls_whose_properties_cannot_overlap() {
+    for (first, second) in [
+        ("border-radius:8px", "display:inline-block"),
+        ("font:600 18px/1.3 serif", "color:red"),
+        ("border:1px solid", "margin:0"),
+        ("margin-inline:auto", "margin-block:1rem"),
+        ("margin-inline-start:1px", "padding-left:1px"),
+        ("inline-size:1rem", "min-width:0"),
+        ("max-inline-size:72rem", "display:grid"),
+        ("-webkit-transition:opacity .3s", "overflow:auto"),
+        ("-webkit-border-radius:4px", "box-shadow:none"),
+        ("inset:0", "z-index:1"),
+        ("background:red", "color:blue"),
+        ("flex:1", "order:2"),
+        ("grid-area:main", "gap:1rem"),
+        ("grid-row-start:1", "grid-column-end:2"),
+        ("place-items:center", "display:grid"),
+        ("text-decoration:underline", "letter-spacing:0"),
+        ("list-style:none", "padding:0"),
+        ("outline:0", "opacity:1"),
+        ("border-start-start-radius:4px", "border-top:0"),
+        ("border-block-start:1px solid", "border-top-left-radius:2px"),
+        ("mask:none", "background-image:none"),
+    ] {
+        let css = format!(".a{{{first}}}.b{{{second}}}");
+        let result = transmute_css(&css, TransmuteOptions::default())
+            .unwrap_or_else(|error| panic!("{css}: {error}"));
+        let scrolls = result
+            .scrolls
+            .iter()
+            .map(|scroll| (scroll.name.as_str(), scroll.spells.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(scrolls, [("a", 1), ("b", 1)], "{css}");
+    }
+}
+
+#[test]
+fn migration_rejects_shorthand_prefixed_logical_and_unknown_overlaps() {
+    for (first, second) in [
+        ("margin:0", "margin-left:1px"),
+        ("margin-inline:auto", "margin-inline-start:1px"),
+        ("margin-inline-start:1px", "margin-left:2px"),
+        ("border:1px solid", "border-top-color:red"),
+        ("border:1px solid", "border-image-width:2px"),
+        ("border-radius:4px", "border-top-left-radius:2px"),
+        ("-webkit-border-radius:4px", "border-top-left-radius:2px"),
+        (
+            "border-start-start-radius:4px",
+            "border-top-left-radius:2px",
+        ),
+        ("border-inline-start-color:red", "border-left-color:blue"),
+        ("border-block:1px solid", "border-bottom-width:2px"),
+        ("border-block-start:1px solid", "border-left-color:red"),
+        ("font:12px serif", "line-height:2"),
+        ("font:12px serif", "font-variant-caps:small-caps"),
+        ("-webkit-transition:opacity 1s", "transition-duration:2s"),
+        ("-webkit-transition-duration:1s", "transition-duration:2s"),
+        ("inset:0", "top:1px"),
+        ("inset-block-start:0", "bottom:1px"),
+        ("inline-size:1rem", "width:2rem"),
+        ("max-block-size:1rem", "max-height:2rem"),
+        ("scroll-margin-inline:1px", "scroll-margin-left:2px"),
+        ("background:red", "background-color:blue"),
+        ("flex:1", "flex-basis:0"),
+        ("-webkit-flex:1", "flex-grow:2"),
+        ("place-items:center", "justify-items:start"),
+        ("grid:auto / 1fr", "grid-auto-flow:column"),
+        ("grid-area:main", "grid-row-start:2"),
+        ("text-decoration:underline", "text-decoration-thickness:2px"),
+        ("text-align:center", "text-align-last:right"),
+        ("list-style:none", "list-style-type:disc"),
+        ("outline:0", "outline-color:red"),
+        ("mask:none", "mask-border-mode:alpha"),
+        ("mask-border:none", "mask-border-mode:alpha"),
+        ("-webkit-mask-box-image:none", "mask-border-source:none"),
+        ("-webkit-mask-composite:clear", "mask-composite:add"),
+        ("animation-range:normal", "animation-range-end:cover"),
+        ("all:initial", "border-radius:4px"),
+        // A property that the parser does not know may set any property.
+        ("columns:2", "color:red"),
+        ("outline:0", "outline-offset:2px"),
+    ] {
+        let css = format!(".a{{{first}}}.b{{{second}}}");
+        let error = transmute_css(&css, TransmuteOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("CSS cascade conflict"), "{css}: {error}");
+    }
+}
+
+#[test]
+fn migration_rejects_reordering_inside_one_scroll() {
+    for css in [
+        "@media (min-width:900px) {.a{color:red}} .a{color:blue}",
+        "@media (width>=900px) {.a{color:red}} @media (640px<=width<1024px) {.a{color:blue}}",
+        "@supports (display:grid) {.a{color:red}} @media print {.a{color:blue}}",
+        "@layer x{.a{color:red}} @layer y{.a{color:blue}} @layer x{.a{color:red}}",
+        "@layer x{.a{color:red}} @media print{@layer y{.a{color:blue}}}",
+    ] {
+        let error = transmute_css(css, TransmuteOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("CSS cascade conflict") && error.contains("shared.styles"),
+            "{css}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_rejects_anonymous_layers_instead_of_splitting_them() {
+    let error = transmute_css(
+        "@layer {.a{color:red;color:blue}}",
+        TransmuteOptions::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("anonymous") && error.contains("shared.styles"),
+        "{error}"
+    );
+}
+
+#[test]
 fn migration_accepts_order_independent_scrolls_and_keeps_local_order() {
     for css in [
         ".a{color:red}.b{display:flex}",
+        "@layer utilities {.a{color:red}.b{display:flex}}",
         ".a{color:red}.b:hover{color:blue}",
         ".a{color:red!important}.b{color:blue}",
         ".a{--Tone:red}.b{--tone:blue}",
@@ -467,6 +649,12 @@ fn migration_accepts_order_independent_scrolls_and_keeps_local_order() {
         ".a{color:red}.b{color:red}",
         ".a{color:red}.a{color:green}",
         ".a{margin:1px}.a{margin-left:2px}.a{margin:1px}",
+        ".a{color:red} @media (min-width:900px){.a{color:blue}}",
+        "@media (min-width:640px){.a{color:red}} @media (width>=900px){.a{color:blue}}",
+        "@media print {.a{color:red}.a{color:blue}}",
+        "@media screen {.a{color:red}} @media print {.a{color:blue}}",
+        "@layer first {.a{color:red}} .b{color:blue}",
+        "@layer x{.a{color:red}} @layer y{.a{color:blue}}",
     ] {
         assert!(
             transmute_css(css, TransmuteOptions::default()).is_ok(),
@@ -561,10 +749,10 @@ fn standard_property_case_is_normalized_and_custom_property_case_is_preserved() 
     assert_eq!(
         result.scrolls[0].spells,
         [
-            "color=red",
-            "display=flex",
-            "--Primary=red",
-            "--primary=blue"
+            "color:red",
+            "display:flex",
+            "--Primary:red",
+            "--primary:blue"
         ]
     );
 }
@@ -573,7 +761,7 @@ fn standard_property_case_is_normalized_and_custom_property_case_is_preserved() 
 fn migration_rejects_custom_property_names_that_change_spell_components() {
     for source in [
         r".card{--foo\=bar:red;color:var(--foo\=bar)}",
-        r".card{--foo\:bar:red}",
+        r".card{--foo\=bar:red}",
         r".card{--foo\ bar:red}",
         ".card{--foo__bar:red}",
         ".card{--цвет:red}",
@@ -583,5 +771,279 @@ fn migration_rejects_custom_property_names_that_change_spell_components() {
             .to_string();
         assert!(error.contains("custom property name"), "{source}: {error}");
         assert!(error.contains("shared.styles"), "{error}");
+    }
+}
+
+#[test]
+fn migration_accepts_reordered_rules_for_disjoint_subject_attributes() {
+    let css = "@media (min-width:900px){.app [data-kind=alpha]{font-size:20px}} \
+               @media (min-width:600px){.app [data-kind=beta]{font-size:14px}}";
+    let result = transmute_css(css, TransmuteOptions::default()).unwrap();
+    assert_eq!(result.scrolls.len(), 1);
+    assert_eq!(result.scrolls[0].spells.len(), 2);
+}
+
+#[test]
+fn migration_keeps_rejecting_selectors_that_can_share_a_subject() {
+    for (first, second) in [
+        (".app [data-kind=alpha]", ".app [data-kind=ALPHA i]"),
+        (".app [data-kind=alpha] p", ".app [data-kind=beta] p"),
+        (".app [data-kind^=alpha]", ".app [data-kind$=beta]"),
+        (
+            ".app :is([data-kind=alpha], p)",
+            ".app :is([data-kind=beta], p)",
+        ),
+    ] {
+        let css = format!(
+            "@media (min-width:900px){{{first}{{font-size:20px}}}} \
+                           @media (min-width:600px){{{second}{{font-size:14px}}}}"
+        );
+        let error = transmute_css(&css, TransmuteOptions::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{css}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_checks_gap_against_its_affected_properties() {
+    let css = |other| {
+        format!(
+            "@media(min-width:900px){{.app{{gap:16px}}}} \
+                               @media(min-width:600px){{.app{{{other}}}}}"
+        )
+    };
+    assert!(transmute_css(&css("display:none"), Default::default()).is_ok());
+    for other in [
+        "row-gap:4px",
+        "column-gap:4px",
+        "grid-gap:4px",
+        "grid-row-gap:4px",
+        "all:initial",
+    ] {
+        let error = transmute_css(&css(other), Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{other}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_checks_animation_and_background_shorthand_families() {
+    let css = |conditional, later| {
+        format!(
+            "@media(prefers-reduced-motion:reduce){{.app .dot{{{conditional}}}}} \
+             .app .dot{{{later}}}"
+        )
+    };
+    let independent = css("animation:none;opacity:1", "color:white;background:black");
+    assert!(transmute_css(&independent, Default::default()).is_ok());
+
+    for (conditional, later) in [
+        ("animation:none", "animation-name:pulse"),
+        ("animation:none", "animation-timeline:scroll()"),
+        ("animation:none", "animation-range-start:entry"),
+        ("animation:none", "all:initial"),
+        ("background:black", "background-color:white"),
+        ("background:black", "background-blend-mode:multiply"),
+    ] {
+        let input = css(conditional, later);
+        let error = transmute_css(&input, Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_proves_disjoint_exact_and_suffix_attributes() {
+    let css = |value| {
+        format!(
+            "@media(min-width:900px){{.app [data-kind$=-tile i]{{color:red}}}} \
+                              @media(min-width:600px){{.app [data-kind={value}]{{color:blue}}}}"
+        )
+    };
+    assert!(transmute_css(&css("panel"), Default::default()).is_ok());
+    let error = transmute_css(&css("menu-TILE"), Default::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("CSS cascade conflict"),
+        "{error}"
+    );
+}
+
+#[test]
+fn migration_uses_emitted_max_width_order_for_overlapping_rules() {
+    let css = |first, second| {
+        format!(
+            "/* retained source location */\n@media {first} {{.app{{color:red}}}} \
+                                     @media {second} {{.app{{color:blue}}}}"
+        )
+    };
+    for (first, second) in [
+        ("(max-width:1023px)", "(max-width:767px)"),
+        ("(max-width: 767px)", "(max-width:1023px)"),
+    ] {
+        assert!(transmute_css(&css(first, second), Default::default()).is_ok());
+        let error = transmute_css(&css(second, first), Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn migration_proves_disjoint_pixel_widths_and_keeps_overlap_checks() {
+    let css = |first| {
+        format!(
+            "@media {first} {{.app{{color:red}}}} \
+                              @media(min-width:1280px){{.app{{color:blue}}}}"
+        )
+    };
+    assert!(transmute_css(&css("(max-width:375px)"), Default::default()).is_ok());
+    for first in [
+        "(max-width:1280px)",
+        "(max-width:1279.999px)",
+        "(max-width:375px), (min-width:1200px)",
+        "not all and (max-width:375px)",
+        "(max-width:90em)",
+    ] {
+        let error = transmute_css(&css(first), Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{first}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_checks_audited_shorthand_longhands() {
+    let css =
+        |first: &str, second: &str| format!("@media print{{.app{{{first}}}}} .app{{{second}}}");
+    for (first, second) in [
+        ("overflow:hidden", "background:white"),
+        ("margin:0", "left:-20px"),
+        ("padding:0", "left:-20px"),
+        ("position:sticky", "border-color:black"),
+        ("transition:none", "background:white"),
+    ] {
+        let input = css(first, second);
+        assert!(transmute_css(&input, Default::default()).is_ok(), "{input}");
+    }
+    for side in ["top", "right", "bottom", "left"] {
+        let shorthand = format!("border-{side}:1px solid black");
+        assert!(transmute_css(&css(&shorthand, "left:-20px"), Default::default()).is_ok());
+        for (property, value) in [("width", "3px"), ("style", "dashed"), ("color", "red")] {
+            let longhand = format!("border-{side}-{property}:{value}");
+            let input = css(&shorthand, &longhand);
+            let error = transmute_css(&input, Default::default()).unwrap_err();
+            assert!(
+                error.to_string().contains("CSS cascade conflict"),
+                "{input}: {error}"
+            );
+        }
+    }
+    for (first, second) in [
+        ("overflow:hidden", "overflow-y:scroll"),
+        ("margin:0", "margin-top:1px"),
+        ("margin:0", "margin-right:1px"),
+        ("margin:0", "margin-bottom:1px"),
+        ("margin:0", "margin-left:1px"),
+        ("margin:0", "margin-inline-start:1px"),
+        ("margin:0", "all:initial"),
+        ("padding:0", "padding-top:1px"),
+        ("padding:0", "padding-right:1px"),
+        ("padding:0", "padding-bottom:1px"),
+        ("padding:0", "padding-left:1px"),
+        ("padding:0", "padding-block-start:1px"),
+        ("overflow:hidden", "overflow-inline:scroll"),
+        ("border-color:black", "border-left-color:red"),
+        ("border-color:black", "border-inline-start-color:red"),
+        ("border-color:black", "border:1px solid red"),
+        ("overflow:hidden", "all:initial"),
+        ("transition:none", "transition-duration:1s"),
+        ("transition:none", "transition-behavior:allow-discrete"),
+    ] {
+        let input = css(first, second);
+        let error = transmute_css(&input, Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_proves_flat_width_conjunctions() {
+    let css = |first, second| {
+        format!("@media {first}{{.app{{color:red}}}} @media {second}{{.app{{color:blue}}}}")
+    };
+    let between = "(min-width:768px) and (max-width:1023px)";
+    let narrow = "(max-width:767px)";
+    assert!(transmute_css(&css(narrow, between), Default::default()).is_ok());
+    for (first, second) in [
+        ("(max-width:768px)", between),
+        (narrow, "(min-width:768px) or (max-width:1023px)"),
+        (narrow, "(min-width:768px) and (max-width:80em)"),
+        (
+            narrow,
+            "not all and (min-width:768px) and (max-width:1023px)",
+        ),
+    ] {
+        let input = css(first, second);
+        let error = transmute_css(&input, Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_preserves_exclusive_motion_preferences() {
+    let css = |first, second| {
+        format!("@media {first}{{.app{{color:red}}}} @media {second}{{.app{{color:blue}}}}")
+    };
+    let reduced = "(prefers-reduced-motion:reduce)";
+    let normal = "(prefers-reduced-motion:no-preference)";
+    for second in [
+        normal,
+        "screen and (prefers-reduced-motion:NO-PREFERENCE) and (min-width:640px)",
+    ] {
+        assert!(transmute_css(&css(reduced, second), Default::default()).is_ok());
+    }
+    for second in [
+        reduced,
+        "(prefers-reduced-motion)",
+        "not all and (prefers-reduced-motion:no-preference)",
+        "(prefers-reduced-motion:no-preference), (prefers-reduced-motion:reduce)",
+        "(prefers-reduced-motion:no-preference) or (color)",
+    ] {
+        let input = css(reduced, second);
+        let error = transmute_css(&input, Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
+fn migration_uses_literal_screen_order_for_overlapping_rules() {
+    let css = |first, second| {
+        format!("@media {first}{{.app{{color:red}}}} @media {second}{{.app{{color:blue}}}}")
+    };
+    let narrow = "(max-width: 767px)";
+    assert!(transmute_css(&css(narrow, "screen"), Default::default()).is_ok());
+    for (first, second) in [("screen", narrow), (narrow, "screen and (color)")] {
+        let input = css(first, second);
+        let error = transmute_css(&input, Default::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("CSS cascade conflict"),
+            "{input}: {error}"
+        );
     }
 }

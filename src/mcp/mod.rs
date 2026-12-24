@@ -1,22 +1,44 @@
 use crate::{
-    analyzer::Analyzer, build_with_options, component, init, shorten,
-    transmutator::TransmuteOptions,
+    GrimoireCssError,
+    analyzer::{AnalysisWorkspace, WorkspaceRequest},
+};
+use crate::{
+    InitOptions, analyzer::Analyzer, component, init_with, transmutator::TransmuteOptions,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
 pub struct McpServer {
     root: PathBuf,
+    analysis: Mutex<Option<Arc<AnalysisWorkspace>>>,
 }
 
 impl McpServer {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            analysis: Mutex::new(None),
+        }
     }
 
+    fn workspace(&self) -> Result<Arc<AnalysisWorkspace>, GrimoireCssError> {
+        let mut analysis = self.analysis.lock().map_err(|_| {
+            GrimoireCssError::RuntimeError("MCP analysis owner lock poisoned".into())
+        })?;
+        if analysis.is_none() {
+            *analysis = Some(AnalysisWorkspace::open(&self.root)?);
+        }
+        Ok(analysis
+            .as_ref()
+            .expect("initialized MCP analysis owner")
+            .clone())
+    }
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -56,7 +78,11 @@ impl McpServer {
         };
         let id = id?;
         Some(match result {
-            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Ok(result) => Value::Object(serde_json::Map::from_iter([
+                ("jsonrpc".into(), Value::String("2.0".into())),
+                ("id".into(), id),
+                ("result".into(), result),
+            ])),
             Err(message) => error_response(id, -32602, &message),
         })
     }
@@ -69,7 +95,7 @@ impl McpServer {
                 "text": include_str!("primer.md")
             }]})),
             "grimoire://components" => {
-                let text = serde_json::to_string_pretty(&component::get_all_components_map())
+                let text = serde_json::to_string_pretty(&component::get_all_components())
                     .map_err(|error| error.to_string())?;
                 Ok(json!({"contents":[{
                     "uri":"grimoire://components",
@@ -93,12 +119,22 @@ impl McpServer {
 
     fn call_tool(&self, params: &Value) -> Result<Value, String> {
         crate::buffer::discard_messages();
-        let result = self.call_tool_inner(params);
+        let result = self
+            .workspace()
+            .and_then(|workspace| workspace.task())
+            .and_then(|task| task.run(|request| Ok(self.call_tool_inner(params, request))));
         crate::buffer::discard_messages();
-        result
+        match result {
+            Ok(result) => result,
+            Err(error) => domain_result(Err::<Value, _>(error)),
+        }
     }
 
-    fn call_tool_inner(&self, params: &Value) -> Result<Value, String> {
+    fn call_tool_inner(
+        &self,
+        params: &Value,
+        request: &mut WorkspaceRequest<'_>,
+    ) -> Result<Value, String> {
         let name = string_arg(params, "name")?;
         let arguments = params
             .get("arguments")
@@ -107,99 +143,134 @@ impl McpServer {
         match name {
             "grimoire_explain" => {
                 exact_keys(&arguments, &["token"])?;
-                domain_result(Analyzer::explain_class_token(
-                    &self.root,
-                    string_arg(&arguments, "token")?,
-                ))
+                {
+                    let token = string_arg(&arguments, "token")?;
+                    domain_result(
+                        request.model(|root, _| Analyzer::explain_class_token(root, token)),
+                    )
+                }
             }
             "grimoire_config_summary" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::config_summary(&self.root))
+                domain_result(request.model(|root, _| Analyzer::config_summary(root)))
             }
             "grimoire_index" => {
                 exact_keys(&arguments, &["top"])?;
-                domain_result(Analyzer::index(
-                    &self.root,
-                    usize_arg(&arguments, "top", 30)?,
-                ))
+                {
+                    let top = usize_arg(&arguments, "top", 30)?;
+                    domain_result(
+                        request.query(|snapshot, _| Analyzer::index_snapshot(snapshot, top)),
+                    )
+                }
             }
             "grimoire_lint" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::lint(&self.root))
+                domain_result(request.query(|snapshot, _| Analyzer::lint_snapshot(snapshot)))
             }
             "grimoire_dry" => {
                 exact_keys(&arguments, &["min_support", "min_items"])?;
-                domain_result(Analyzer::dry_candidates(
-                    &self.root,
-                    usize_arg(&arguments, "min_support", 3)?,
-                    usize_arg(&arguments, "min_items", 2)?,
-                ))
+                {
+                    let support = usize_arg(&arguments, "min_support", 3)?;
+                    let items = usize_arg(&arguments, "min_items", 2)?;
+                    domain_result(request.query(|snapshot, cancel| {
+                        Analyzer::dry_candidates_snapshot_cancellable(
+                            snapshot, support, items, cancel,
+                        )
+                    }))
+                }
             }
             "grimoire_list_variables" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::list_grimoire_variables(&self.root))
+                domain_result(request.model(|root, _| Analyzer::list_grimoire_variables(root)))
             }
             "grimoire_list_scrolls" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::config_summary(&self.root).map(|summary| summary.scrolls))
+                domain_result(
+                    request.model(|root, _| {
+                        Analyzer::config_summary(root).map(|summary| summary.scrolls)
+                    }),
+                )
             }
             "grimoire_refs" => {
                 exact_keys(&arguments, &["kind", "query"])?;
                 let query = string_arg(&arguments, "query")?;
                 match string_arg(&arguments, "kind")? {
-                    "spell" => domain_result(Analyzer::refs_spell(&self.root, query)),
-                    "scroll" => domain_result(Analyzer::refs_scroll(&self.root, query)),
-                    "variable" => domain_result(Analyzer::refs_grimoire_variable(
-                        &self.root,
-                        query.trim_start_matches('$'),
-                    )),
+                    "spell" => domain_result(
+                        request.query(|snapshot, _| Analyzer::refs_spell_snapshot(snapshot, query)),
+                    ),
+                    "scroll" => domain_result(
+                        request
+                            .query(|snapshot, _| Analyzer::refs_scroll_snapshot(snapshot, query)),
+                    ),
+                    "variable" => domain_result(request.query(|snapshot, _| {
+                        Analyzer::refs_grimoire_variable_snapshot(
+                            snapshot,
+                            query.trim_start_matches('$'),
+                        )
+                    })),
                     _ => Err("'kind' must be spell, scroll, or variable".to_string()),
                 }
             }
             "grimoire_stats_spells" => {
                 exact_keys(&arguments, &["top"])?;
-                domain_result(Analyzer::stats_spells(
-                    &self.root,
-                    usize_arg(&arguments, "top", 30)?,
-                ))
+                {
+                    let top = usize_arg(&arguments, "top", 30)?;
+                    domain_result(request.query(|snapshot, _| {
+                        Analyzer::index_snapshot(snapshot, top)
+                            .map(|index| index.top_expanded_spells)
+                    }))
+                }
             }
             "grimoire_stats" => {
                 exact_keys(&arguments, &["group", "token", "top"])?;
-                domain_result(Analyzer::stats(
-                    &self.root,
-                    optional_string_arg(&arguments, "group")?,
-                    optional_string_arg(&arguments, "token")?,
-                    usize_arg(&arguments, "top", 30)?,
-                ))
+                {
+                    let group = optional_string_arg(&arguments, "group")?;
+                    let token = optional_string_arg(&arguments, "token")?;
+                    let top = usize_arg(&arguments, "top", 30)?;
+                    domain_result(
+                        request.query(|snapshot, _| {
+                            Analyzer::stats_snapshot(snapshot, group, token, top)
+                        }),
+                    )
+                }
             }
             "grimoire_refs_auto" => {
                 exact_keys(&arguments, &["query"])?;
-                domain_result(Analyzer::refs(&self.root, string_arg(&arguments, "query")?))
+                {
+                    let query = string_arg(&arguments, "query")?;
+                    domain_result(
+                        request.query(|snapshot, _| Analyzer::refs_snapshot(snapshot, query)),
+                    )
+                }
             }
             "grimoire_validate_config" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::validate_config(&self.root))
+                domain_result(request.model(|root, _| Analyzer::validate_config(root)))
             }
             "grimoire_validate_spells" => {
                 exact_keys(&arguments, &["tokens"])?;
-                domain_result(Analyzer::validate_spells(
-                    &self.root,
-                    &string_array_arg(&arguments, "tokens")?,
-                ))
+                {
+                    let tokens = string_array_arg(&arguments, "tokens")?;
+                    domain_result(request.model(|root, _| Analyzer::validate_spells(root, &tokens)))
+                }
             }
             "grimoire_check_project" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(Analyzer::check_project(&self.root))
+                domain_result(request.check_project())
             }
             "grimoire_transmute_css" => {
                 exact_keys(&arguments, &["content", "with_oneliner"])?;
-                domain_result(Analyzer::transmute_and_validate(
-                    &self.root,
-                    string_arg(&arguments, "content")?,
-                    TransmuteOptions {
+                {
+                    let content = string_arg(&arguments, "content")?;
+                    let options = TransmuteOptions {
                         with_oneliner: bool_arg(&arguments, "with_oneliner", false)?,
-                    },
-                ))
+                    };
+                    domain_result(
+                        request.model(|root, _| {
+                            Analyzer::transmute_and_validate(root, content, options)
+                        }),
+                    )
+                }
             }
             "grimoire_import_css" => {
                 exact_keys(
@@ -214,31 +285,40 @@ impl McpServer {
                 )?;
                 let content = optional_string_arg(&arguments, "content")?;
                 let paths = optional_string_array_arg(&arguments, "paths")?;
-                domain_result(Analyzer::import_css(
-                    &self.root,
-                    content,
-                    paths.as_deref(),
-                    string_arg(&arguments, "import_name")?,
-                    TransmuteOptions {
+                {
+                    let name = string_arg(&arguments, "import_name")?;
+                    let options = TransmuteOptions {
                         with_oneliner: bool_arg(&arguments, "with_oneliner", false)?,
-                    },
-                    bool_arg(&arguments, "replace", false)?,
-                ))
+                    };
+                    let replace = bool_arg(&arguments, "replace", false)?;
+                    domain_result(request.edit_with_engines(|root| {
+                        Analyzer::import_css(
+                            root,
+                            content,
+                            paths.as_deref(),
+                            name,
+                            options,
+                            replace,
+                        )
+                    }))
+                }
             }
             "grimoire_init" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(init(&self.root))
+                // The tool has no flag, so it does what `init --auto` does.
+                domain_result(request.edit(|root, _| {
+                    init_with(
+                        root,
+                        &InitOptions {
+                            auto: true,
+                            tokens: false,
+                        },
+                    )
+                }))
             }
             "grimoire_build" => {
-                exact_keys(&arguments, &["force_version_update"])?;
-                domain_result(build_with_options(
-                    &self.root,
-                    bool_arg(&arguments, "force_version_update", false)?,
-                ))
-            }
-            "grimoire_shorten" => {
                 exact_keys(&arguments, &[])?;
-                domain_result(shorten(&self.root))
+                domain_result(request.build().map(|_| ()))
             }
             _ => Err("Unknown Grimoire CSS tool".to_string()),
         }
@@ -258,31 +338,31 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "grimoire_explain",
-            "Validate and explain a spell or scroll using the Grimoire CSS engine",
+            "Preview the CSS of a spell and the spells of a scroll. grimoire_build checks all spells",
             object_schema(json!({"token":{"type":"string","minLength":1}}), &["token"]),
             true,
         ),
         tool(
             "grimoire_config_summary",
-            "Read the existing Grimoire CSS configuration summary",
+            "Summarize the project configuration",
             object_schema(json!({}), &[]),
             true,
         ),
         tool(
             "grimoire_index",
-            "Index Grimoire CSS tokens using the existing analyzer",
+            "Index spell and scroll occurrences in project sources",
             object_schema(json!({"top":{"type":"integer","minimum":1}}), &[]),
             true,
         ),
         tool(
             "grimoire_lint",
-            "Lint the project using the existing analyzer",
+            "Report project diagnostics without writing CSS",
             object_schema(json!({}), &[]),
             true,
         ),
         tool(
             "grimoire_dry",
-            "Find repeated token groups using the existing fi dry analysis",
+            "Find repeated spell groups that could become scrolls",
             object_schema(
                 json!({"min_support":{"type":"integer","minimum":1},"min_items":{"type":"integer","minimum":1}}),
                 &[],
@@ -303,7 +383,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "grimoire_refs",
-            "Find exact project references through the existing analyzer",
+            "Find project references by kind and name",
             object_schema(
                 json!({
                     "kind":{"type":"string","enum":["spell","scroll","variable"]},
@@ -315,13 +395,13 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "grimoire_stats_spells",
-            "Return the most frequent expanded spells from the existing analyzer",
+            "Return the most frequent expanded spells",
             object_schema(json!({"top":{"type":"integer","minimum":1}}), &[]),
             true,
         ),
         tool(
             "grimoire_stats",
-            "Return the existing fi statistics for spells, scrolls, variables, or one token",
+            "Count uses of spells, scrolls, variables or a single token",
             object_schema(
                 json!({
                     "group":{"type":"string","enum":["all","spells","scrolls","vars"]},
@@ -334,19 +414,19 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "grimoire_refs_auto",
-            "Resolve a reference query with the existing fi spell, scroll, and variable rules",
+            "Find references and infer whether the query names a spell, scroll or variable",
             object_schema(json!({"query":{"type":"string","minLength":1}}), &["query"]),
             true,
         ),
         tool(
             "grimoire_validate_config",
-            "Validate the main and external project configs against the official schema and real engine loader",
+            "Check the schema and load the main and external configuration files",
             object_schema(json!({}), &[]),
             true,
         ),
         tool(
             "grimoire_validate_spells",
-            "Validate proposed spells and scrolls through the real parser and CSS generator",
+            "Compile proposed spells and scrolls against the project configuration",
             object_schema(
                 json!({
                     "tokens":{
@@ -362,7 +442,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "grimoire_check_project",
-            "Run config validation, spell indexing, lint, and the real Grimoire CSS build",
+            "Validate configuration and indexed spells, lint the project and write build outputs",
             object_schema(json!({}), &[]),
             false,
         ),
@@ -407,22 +487,13 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "grimoire_init",
-            "Initialize the project with the existing Grimoire CSS init API",
+            "Initialize the project with detected source files, as in `grimoire_css init --auto`",
             object_schema(json!({}), &[]),
             false,
         ),
         tool(
             "grimoire_build",
-            "Build CSS with the existing Grimoire CSS filesystem build API",
-            object_schema(
-                json!({"force_version_update":{"type":"boolean","default":false}}),
-                &[],
-            ),
-            false,
-        ),
-        tool(
-            "grimoire_shorten",
-            "Rewrite configured project files with the existing Grimoire CSS shorten API",
+            "Build the project and write the configured CSS outputs",
             object_schema(json!({}), &[]),
             false,
         ),
@@ -541,11 +612,17 @@ fn domain_result<T: Serialize>(
             let structured = serde_json::to_value(value).map_err(|error| error.to_string())?;
             let text =
                 serde_json::to_string_pretty(&structured).map_err(|error| error.to_string())?;
-            json!({
-                "content":[{"type":"text","text":text}],
-                "structuredContent":{"data":structured},
-                "isError":false
-            })
+            let content = Value::Object(serde_json::Map::from_iter([
+                ("type".into(), Value::String("text".into())),
+                ("text".into(), Value::String(text)),
+            ]));
+            let structured_content =
+                Value::Object(serde_json::Map::from_iter([("data".into(), structured)]));
+            Value::Object(serde_json::Map::from_iter([
+                ("content".into(), Value::Array(vec![content])),
+                ("structuredContent".into(), structured_content),
+                ("isError".into(), Value::Bool(false)),
+            ]))
         }
         Err(error) => {
             let message = error.to_string();
@@ -561,3 +638,7 @@ fn domain_result<T: Serialize>(
 fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod workspace_contracts;

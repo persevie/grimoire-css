@@ -1,17 +1,21 @@
 import * as vscode from 'vscode';
-
+import type { LspManager } from '../lsp/lspManager';
 import { extractTokenAtPosition } from './tokenExtract';
 
 type CommandIds = {
   showDetails: string;
 };
 
-export function registerShowDetailsCodeActions(commands: CommandIds): vscode.Disposable {
+export function registerShowDetailsCodeActions(
+  lsp: LspManager,
+  commands: CommandIds
+): vscode.Disposable {
   return vscode.languages.registerCodeActionsProvider(
     { scheme: 'file' },
     {
-      provideCodeActions(document, range) {
-        const token = extractTokenAtPosition(document, range.start);
+      async provideCodeActions(document, range, _context, cancellation) {
+        const result = await extractTokenAtPosition(lsp, document, range.start, cancellation);
+        const token = result?.token;
         if (!token) return;
 
         const entityToken = pickEntityToken(token);
@@ -36,10 +40,6 @@ export function registerShowDetailsCodeActions(commands: CommandIds): vscode.Dis
 function pickEntityToken(token: string): string | undefined {
   const t = token.trim();
   if (t.length === 0) return undefined;
-
-  // Templated scroll invocation: g!scroll-name;
-  const templated = t.match(/^g!([A-Za-z0-9_.-]+);$/);
-  if (templated) return templated[1];
 
   // Prefer $var inside a larger token.
   const m = t.match(/\$[a-zA-Z0-9_-]+/);

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Forma — a calm workspace for creative teams. A Grimoire CSS demonstration.">
+    <title>Space for good ideas — Forma</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="dist/base.css">
+    <link rel="stylesheet" href="dist/site.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body class="page">
+    <header data-testid="site-header" class="shell padding-block:$space-5 border-bottom:1px_solid_$line">
+      <div class="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap gap:$space-4">
+        <a href="index.html" aria-label="Forma home" class="focusable display:flex;align-items:center gap:$space-2 font-size:$text-2xl font-weight:700 letter-spacing:-0.06em"><span aria-hidden="true" class="color:$brand">✳</span> forma</a>
+        <nav aria-label="Main navigation" class="display:flex;align-items:center gap:$space-5">
+          <a class="nav-link" href="index.html" aria-current="page">Overview</a>
+          <a class="nav-link" href="pricing.html">Plans</a>
+          <a class="nav-link" href="signup.html">Get started</a>
+        </nav>
+        <button type="button" data-testid="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false" class="secondary min-height:40px padding:$space-2_$space-3"><span aria-hidden="true" data-theme-icon>◐</span><span data-theme-label>Dark</span></button>
+      </div>
+    </header>
+    <main id="main" class="reveal">
+      <section data-testid="page-shell" class="shell section">
+        <div data-testid="hero-grid" class="display:grid grid-template-columns:minmax(0,1fr) gap:$space-12 wide__grid-template-columns:1fr_1fr;align-items:center">
+          <div class="stack:$space-6 min-width:0">
+            <p class="eyebrow">For minds that make things</p>
+            <h1 data-testid="page-title" class="title">Good ideas.<br><em>A little room</em><br>to grow.</h1>
+            <p class="font-size:$text-lg color:$muted max-width:440px">Bring your scattered notes, bright ideas and next steps into one thoughtful space. Make something worth making, together.</p>
+            <div class="display:flex;flex-wrap:wrap gap:$space-3">
+              <a data-testid="primary-action" class="primary" href="signup.html">Find your space <span aria-hidden="true">↗</span></a>
+              <a class="secondary" href="#how-it-works">Take a closer look <span aria-hidden="true">↓</span></a>
+            </div>
+            <p class="font-size:$text-xs color:$muted">Start with a free personal workspace. No card needed.</p>
+          </div>
+          <div data-testid="brand-surface" class="card tinted min-width:0 box-shadow:0_24px_64px_g-rgba($brand_0.10)">
+            <div class="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap gap:$space-3 margin-bottom:$space-6"><span class="eyebrow">Inside your workspace</span><span class="font-size:$text-xs color:$muted">Studio / Spring collection</span>
+            </div>
+            <div data-testid="shared-card" class="card background-color:$surface stack:$space-5">
+              <div class="display:flex;align-items:center;justify-content:space-between gap:$space-2"><span class="badge:$brand {$dark}color:$ink">● In the making</span><span class="font-size:$text-xs color:$muted">01 — 04</span>
+              </div>
+              <h2 class="font-family:Georgia,_serif font-size:$text-3xl line-height:1.15">A fresh perspective.</h2>
+              <p class="font-size:$text-sm color:$muted">A home for the things we haven’t quite figured out yet.</p>
+              <div aria-label="Abstract composition: overlapping circles and a square" role="img" class="display:grid grid-template-columns:1fr_1fr gap:$space-3 min-height:150px">
+                <div class="tinted display:flex;align-items:center;justify-content:center border-radius:$card-radius overflow:hidden">
+                  <div class="width:88px;height:88px;border-radius:50% background-color:$brand transform:translateX(14px)">
+                  </div>
+                  <div class="width:88px;height:88px;border-radius:50% background-color:g-mix($brand_$white_40) transform:translateX(-14px) mix-blend-mode:multiply">
+                  </div>
+                </div>
+                <div class="display:flex;align-items:center;justify-content:center background-color:$paper border-radius:$card-radius">
+                  <div class="width:82px;height:82px border:1px_solid_$brand transform:rotate(25deg)">
+                    <div class="width:100%;height:100% border:1px_solid_$brand transform:rotate(25deg)">
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="display:flex;justify-content:space-between gap:$space-3 font-size:$text-xs color:$muted"><span>↳ Collect inspiration</span><span>6 notes · 2 sketches</span>
+              </div>
+            </div>
+            <div class="display:grid grid-template-columns:1fr_1fr gap:$space-3 margin-top:$space-3">
+              <div class="padding:$space-4 border:1px_solid_$line border-radius:$button-radius">
+                <p class="eyebrow">Up next</p>
+                <p class="font-size:$text-sm margin-top:$space-2">Shape the first draft ↗</p>
+              </div>
+              <div class="padding:$space-4 border:1px_solid_$line border-radius:$button-radius">
+                <p class="eyebrow">A small reminder</p>
+                <p class="font-family:Georgia,_serif font-style:italic font-size:$text-lg margin-top:$space-2">Leave room for surprise.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="how-it-works" class="shell section border-top:1px_solid_$line">
+        <div class="display:grid grid-template-columns:minmax(0,1fr) wide__grid-template-columns:1fr_2fr gap:$space-10">
+          <div>
+            <p class="eyebrow margin-bottom:$space-4">From spark to something</p>
+            <h2 class="font-family:Georgia,_serif font-size:$text-3xl line-height:1.15">Less organising.<br>More creating.</h2>
+          </div>
+          <div class="display:grid grid-template-columns:minmax(0,1fr) tablet__grid-template-columns:repeat(3,minmax(0,1fr)) gap:$space-6">
+            <article class="stack:$space-3"><span class="eyebrow">01 / Gather</span>
+              <h3 class="font-size:$text-xl">Catch the spark.</h3>
+              <p class="color:$muted font-size:$text-sm">Notes, references and half-formed thoughts. Keep them close before they drift away.</p>
+            </article>
+            <article class="stack:$space-3"><span class="eyebrow">02 / Connect</span>
+              <h3 class="font-size:$text-xl">Find the thread.</h3>
+              <p class="color:$muted font-size:$text-sm">Put related ideas side by side. A shared board makes room for every perspective.</p>
+            </article>
+            <article class="stack:$space-3"><span class="eyebrow">03 / Make</span>
+              <h3 class="font-size:$text-xl">Move it forward.</h3>
+              <p class="color:$muted font-size:$text-sm">Turn a promising direction into a small, clear next step. Then another.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+      <section class="shell padding-bottom:$space-12">
+        <div class="card tinted display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap gap:$space-6">
+          <div>
+            <p class="eyebrow margin-bottom:$space-2">Your next chapter</p>
+            <h2 class="font-family:Georgia,_serif font-size:$text-3xl">Give your ideas a place to land.</h2>
+          </div>
+          <a data-testid="primary-action" class="primary" href="signup.html">Start something good ↗</a>
+        </div>
+      </section>
+    </main>
+    <footer data-testid="site-footer" class="shell padding-block:$space-8 border-top:1px_solid_$line">
+      <div class="display:flex;justify-content:space-between;flex-wrap:wrap gap:$space-4 font-size:$text-sm color:$muted">
+        <p>forma <span aria-hidden="true">/</span> Space for the work that matters.</p>
+        <p>A fictional product · Built with Grimoire CSS</p>
+      </div>
+    </footer>
+  </body>
+</html>

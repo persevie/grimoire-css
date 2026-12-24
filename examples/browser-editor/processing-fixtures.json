@@ -1,0 +1,23 @@
+{
+  "targets": ["chrome 111, firefox 128, safari 16.4", "safari 12"],
+  "queries": [
+    "chrome 111, firefox 128, safari 16.4",
+    "safari 12",
+    "> 1%",
+    "> 1% in PL",
+    "> 1% in US",
+    "> 1% in DE",
+    "supports css-grid",
+    "supports css-nesting",
+    "supports flexbox",
+    "and_chr 120, and_ff 121"
+  ],
+  "invalid": [
+    "unknown-browser 900",
+    "> 1% in QQQ",
+    "supports nonexistent-feature"
+  ],
+  "grimoire": "appearance:none user-select:none margin:0px_0px_0px_0px background-color:oklch(60%_0.2_30) {>a}user-select:none",
+  "tailwind": "appearance-none select-none m-[0px_0px_0px_0px] bg-[oklch(60%_0.2_30)] [&>a]:select-none",
+  "nestedCss": ".card { margin: 0px 0px 0px 0px; & > a { appearance: none; user-select: none; } }"
+}

@@ -1,9 +1,12 @@
 #![cfg(feature = "mcp")]
 
-use grimoire_css_lib::{analyzer::Analyzer, build_with_options, init, mcp::McpServer, shorten};
+use grimoire_css_lib::{BuildOptions, analyzer::Analyzer, build, build_with, init, mcp::McpServer};
 use serde_json::{Value, json};
 use std::fs;
 use tempfile::tempdir;
+
+// Independent fixtures must not consume each other's process-wide root quota.
+static FIXTURE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempdir().unwrap();
@@ -11,25 +14,24 @@ fn fixture() -> tempfile::TempDir {
     fs::create_dir_all(html.parent().unwrap()).unwrap();
     fs::write(
         &html,
-        r#"<div class="display=flex box=10px_20px border-radius=0.375rem"></div>"#,
+        r#"<div class="display:flex box:10px_20px border-radius:0.375rem"></div>"#,
     )
     .unwrap();
     fs::create_dir_all(dir.path().join("grimoire/config")).unwrap();
     fs::write(
         dir.path().join("grimoire/config/grimoire.config.json"),
         serde_json::to_vec_pretty(&json!({
-            "version": env!("CARGO_PKG_VERSION"),
+            "optimize": true,
             "variables": { "primary": "#ff0000" },
             "scrolls": [{
                 "name": "box",
-                "spells": ["display=block"],
-                "spellsByArgs": { "2": ["padding-top=$1", "padding-left=$2"] }
+                "spells": ["display:block"],
+                "spellsByArgs": { "2": ["padding-top:$1", "padding-left:$2"] }
             }],
             "projects": [{
                 "projectName": "main",
                 "inputPaths": ["src/**/*.html"],
-                "outputDirPath": "dist",
-                "singleOutputFileName": "main.css"
+                "output":"dist/main.css"
             }]
         }))
         .unwrap(),
@@ -51,6 +53,9 @@ fn call(server: &McpServer, id: u64, name: &str, arguments: Value) -> Value {
 
 #[test]
 fn discovery_is_small_and_request_schemas_cannot_select_a_root() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let response = McpServer::new(dir.path().to_path_buf())
         .dispatch(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
@@ -81,7 +86,6 @@ fn discovery_is_small_and_request_schemas_cannot_select_a_root() {
             "grimoire_import_css",
             "grimoire_init",
             "grimoire_build",
-            "grimoire_shorten",
         ]
     );
     for tool in tools {
@@ -97,7 +101,6 @@ fn discovery_is_small_and_request_schemas_cannot_select_a_root() {
                     | "grimoire_import_css"
                     | "grimoire_init"
                     | "grimoire_build"
-                    | "grimoire_shorten"
             )
         );
         assert_eq!(tool["annotations"]["readOnlyHint"], !mutating);
@@ -108,6 +111,9 @@ fn discovery_is_small_and_request_schemas_cannot_select_a_root() {
 
 #[test]
 fn transmute_preview_is_read_only_and_engine_validated() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let response = call(
         &McpServer::new(dir.path().to_path_buf()),
@@ -124,7 +130,7 @@ fn transmute_preview_is_read_only_and_engine_validated() {
     assert_eq!(data["transmutation"]["scrolls"][0]["name"], "button");
     assert_eq!(
         data["transmutation"]["scrolls"][0]["spells"],
-        json!(["color=red", "display=flex"])
+        json!(["color:red", "display:flex"])
     );
     assert_eq!(data["validation"]["valid"], true);
     assert!(
@@ -139,18 +145,25 @@ fn transmute_preview_is_read_only_and_engine_validated() {
         "grimoire_transmute_css",
         json!({"content":".button { invented-property: never; }"}),
     );
-    assert_eq!(
-        invalid["result"]["structuredContent"]["data"]["valid"],
-        false
+    assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+    assert!(
+        invalid["result"]["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("CSS property 'invented-property'"),
+        "{invalid}"
     );
 }
 
 #[test]
 fn import_writes_external_scroll_and_requires_explicit_replace() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     fs::write(
         dir.path().join("src/index.html"),
-        r#"<div class="display=flex box=10px_20px imported"></div>"#,
+        r#"<div class="display:flex box:10px_20px imported"></div>"#,
     )
     .unwrap();
     let server = McpServer::new(dir.path().to_path_buf());
@@ -174,7 +187,7 @@ fn import_writes_external_scroll_and_requires_explicit_replace() {
     let imported: Value = serde_json::from_slice(&fs::read(&import_path).unwrap()).unwrap();
     assert_eq!(
         imported,
-        json!({"scrolls":[{"name":"imported","spells":["color=red"]}]})
+        json!({"scrolls":[{"name":"imported","spells":["color:red"]}]})
     );
 
     let refused = call(
@@ -211,17 +224,27 @@ fn import_writes_external_scroll_and_requires_explicit_replace() {
     assert!(
         fs::read_to_string(import_path)
             .unwrap()
-            .contains("color=blue")
+            .contains("color:blue")
     );
 }
 
 #[test]
 fn freshly_initialized_project_validates_and_accepts_an_import() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), "<p class=\"color:red\"></p>").unwrap();
     let server = McpServer::new(dir.path().to_path_buf());
 
     let initialized = call(&server, 351, "grimoire_init", json!({}));
     assert_eq!(initialized["result"]["isError"], false);
+    // The tool writes the inputs it finds, as `init --auto`.
+    let config: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("grimoire/config/grimoire.config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["projects"][0]["inputPaths"], json!(["*.html"]));
 
     let validation = call(&server, 352, "grimoire_validate_config", json!({}));
     assert_eq!(
@@ -246,6 +269,9 @@ fn freshly_initialized_project_validates_and_accepts_an_import() {
 
 #[test]
 fn import_is_loaded_when_project_root_contains_glob_metacharacters() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let parent = tempdir().unwrap();
     let root = parent.path().join(if cfg!(windows) {
         "project[x]-literal"
@@ -256,10 +282,10 @@ fn import_is_loaded_when_project_root_contains_glob_metacharacters() {
     fs::write(
         root.join("grimoire/config/grimoire.config.json"),
         serde_json::to_vec_pretty(&json!({
-            "version":env!("CARGO_PKG_VERSION"),
+            "optimize": true,
             "projects":[{
                 "projectName":"main",
-                "inputPaths":[]
+                "inputPaths":[], "output": "dist/styles.css"
             }]
         }))
         .unwrap(),
@@ -268,7 +294,7 @@ fn import_is_loaded_when_project_root_contains_glob_metacharacters() {
     fs::write(
         root.join("grimoire/config/grimoire.existing.scrolls.json"),
         serde_json::to_vec_pretty(&json!({
-            "scrolls":[{"name":"occupied","spells":["display=block"]}]
+            "scrolls":[{"name":"occupied","spells":["display:block"]}]
         }))
         .unwrap(),
     )
@@ -326,6 +352,9 @@ fn import_is_loaded_when_project_root_contains_glob_metacharacters() {
 
 #[test]
 fn import_rejects_missing_projects_escapes_and_scroll_conflicts() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let missing = tempdir().unwrap();
     let missing_response = call(
         &McpServer::new(missing.path().to_path_buf()),
@@ -361,7 +390,7 @@ fn import_rejects_missing_projects_escapes_and_scroll_conflicts() {
             .path()
             .join("grimoire/config/grimoire.existing.scrolls.json"),
         serde_json::to_vec_pretty(&json!({
-            "scrolls":[{"name":"external-name","spells":["display=grid"]}]
+            "scrolls":[{"name":"external-name","spells":["display:grid"]}]
         }))
         .unwrap(),
     )
@@ -388,6 +417,9 @@ fn import_rejects_missing_projects_escapes_and_scroll_conflicts() {
 
 #[test]
 fn path_import_is_root_relative_and_omits_preview_only_oneliner() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     fs::write(
         dir.path().join("legacy.css"),
@@ -408,7 +440,7 @@ fn path_import_is_root_relative_and_omits_preview_only_oneliner() {
     assert_eq!(data["valid"], true, "{response}");
     assert_eq!(
         data["transmutation"]["scrolls"][0]["oneliner"],
-        "color=red display=flex"
+        "color:red display:flex"
     );
     let written = fs::read_to_string(
         dir.path()
@@ -420,17 +452,20 @@ fn path_import_is_root_relative_and_omits_preview_only_oneliner() {
 
 #[test]
 fn failed_project_check_restores_replaced_import_file() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     fs::write(
         dir.path().join("src/index.html"),
-        r#"<div class="display=flex box=10px_20px invented=never"></div>"#,
+        r#"<div class="display:flex box:10px_20px {a}color:red"></div>"#,
     )
     .unwrap();
     let target = dir
         .path()
         .join("grimoire/config/grimoire.migration.scrolls.json");
     let original = serde_json::to_vec_pretty(&json!({
-        "scrolls":[{"name":"imported","spells":["color=red"]}]
+        "scrolls":[{"name":"imported","spells":["color:red"]}]
     }))
     .unwrap();
     fs::write(&target, &original).unwrap();
@@ -453,10 +488,13 @@ fn failed_project_check_restores_replaced_import_file() {
 
 #[test]
 fn failed_project_check_removes_a_new_import_file() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     fs::write(
         dir.path().join("src/index.html"),
-        r#"<div class="invented=never"></div>"#,
+        r#"<div class="{a}color:red"></div>"#,
     )
     .unwrap();
     let target = dir
@@ -479,6 +517,9 @@ fn failed_project_check_removes_a_new_import_file() {
 
 #[test]
 fn config_validation_uses_schema_and_real_engine_loader() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let valid = fixture();
     let server = McpServer::new(valid.path().to_path_buf());
     let expected = Analyzer::validate_config(valid.path()).unwrap();
@@ -497,12 +538,16 @@ fn config_validation_uses_schema_and_real_engine_loader() {
     let report = Analyzer::validate_config(invalid.path()).unwrap();
     assert!(!report.valid);
     assert!(!report.schema_valid);
-    assert!(report.engine_load_valid);
+    // The engine loader rejects keys outside the schema too.
+    assert!(!report.engine_load_valid);
     assert!(report.issues.iter().any(|issue| issue.stage == "schema"));
 }
 
 #[test]
 fn malformed_and_engine_invalid_configs_have_structured_issues() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let malformed = fixture();
     fs::write(
         malformed
@@ -534,6 +579,9 @@ fn malformed_and_engine_invalid_configs_have_structured_issues() {
 
 #[test]
 fn malformed_external_configs_make_validation_and_project_check_fail() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (file_name, content) in [
         ("grimoire.broken.scrolls.json", b"{".as_slice()),
         (
@@ -563,12 +611,39 @@ fn malformed_external_configs_make_validation_and_project_check_fail() {
 }
 
 #[test]
+fn first_session_example_validates_every_documented_spell() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = fixture();
+    let request = include_str!("../docs/mcp/README.md")
+        .split('`')
+        .find(|part| part.starts_with(r#"{"tokens":"#))
+        .expect("the first session must include a spell validation request");
+    let arguments: Value = serde_json::from_str(request).unwrap();
+    let count = arguments["tokens"].as_array().unwrap().len();
+    assert!(count > 0);
+    let response = call(
+        &McpServer::new(dir.path().to_path_buf()),
+        1,
+        "grimoire_validate_spells",
+        arguments,
+    );
+    let report = &response["result"]["structuredContent"]["data"];
+    assert_eq!(report["checked"], count, "{response}");
+    assert_eq!(report["valid"], true, "{response}");
+}
+
+#[test]
 fn batch_spell_validation_checks_every_token_with_the_real_engine() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let tokens = vec![
-        "display=flex".to_string(),
-        "box=10px_20px".to_string(),
-        "invented-spell=never".to_string(),
+        "display:flex".to_string(),
+        "box:10px_20px".to_string(),
+        "invented-spell:never".to_string(),
     ];
     let expected = Analyzer::validate_spells(dir.path(), &tokens).unwrap();
     assert!(!expected.valid);
@@ -590,7 +665,7 @@ fn batch_spell_validation_checks_every_token_with_the_real_engine() {
 
     let valid = Analyzer::validate_spells(
         dir.path(),
-        &["display=flex".to_string(), "box=10px_20px".to_string()],
+        &["display:flex".to_string(), "box:10px_20px".to_string()],
     )
     .unwrap();
     assert!(valid.valid);
@@ -598,6 +673,9 @@ fn batch_spell_validation_checks_every_token_with_the_real_engine() {
 
 #[test]
 fn project_check_requires_config_spells_lint_and_real_build() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let valid = fixture();
     let expected = Analyzer::check_project(valid.path()).unwrap();
     assert!(expected.valid);
@@ -634,7 +712,7 @@ fn project_check_requires_config_spells_lint_and_real_build() {
     let invalid_spell = fixture();
     fs::write(
         invalid_spell.path().join("src/index.html"),
-        r#"<div class="invented-spell=never"></div>"#,
+        r#"<div class="{a}color:red"></div>"#,
     )
     .unwrap();
     let invalid_spell_report = Analyzer::check_project(invalid_spell.path()).unwrap();
@@ -651,8 +729,8 @@ fn project_check_requires_config_spells_lint_and_real_build() {
     let shared_output = lint_warning.path().join("dist/shared.css");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     config["shared"] = json!([{
-        "outputPath": shared_output,
-        "styles":["position=absolute"]
+        "output": shared_output,
+        "styles":["position:absolute"]
     }]);
     fs::write(config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let lint_report = Analyzer::check_project(lint_warning.path()).unwrap();
@@ -665,6 +743,9 @@ fn project_check_requires_config_spells_lint_and_real_build() {
 
 #[test]
 fn init_is_the_existing_public_init_call_with_the_fixed_root() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let direct = tempdir().unwrap();
     let through_mcp = tempdir().unwrap();
 
@@ -691,10 +772,13 @@ fn init_is_the_existing_public_init_call_with_the_fixed_root() {
 
 #[test]
 fn build_is_the_existing_public_build_call_with_the_fixed_root() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let direct = fixture();
     let through_mcp = fixture();
 
-    build_with_options(direct.path(), false).unwrap();
+    build(direct.path()).unwrap();
     let response = call(
         &McpServer::new(through_mcp.path().to_path_buf()),
         21,
@@ -710,78 +794,48 @@ fn build_is_the_existing_public_build_call_with_the_fixed_root() {
     );
 }
 
+// MCP builds like the library, and the removed version option is an unknown argument.
 #[test]
-fn build_force_version_update_matches_the_existing_cli_option() {
+fn mcp_build_matches_the_library_build_and_rejects_the_removed_version_option() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let direct = fixture();
     let through_mcp = fixture();
-    for root in [direct.path(), through_mcp.path()] {
-        let config = root.join("grimoire/config/grimoire.config.json");
-        let mut value: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-        value["version"] = json!("outdated");
-        fs::write(config, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-    }
-
-    build_with_options(direct.path(), true).unwrap();
-    let response = call(
-        &McpServer::new(through_mcp.path().to_path_buf()),
-        27,
-        "grimoire_build",
-        json!({"force_version_update":true}),
-    );
-
-    assert_eq!(response["result"]["isError"], false);
+    build_with(direct.path(), &BuildOptions::default()).unwrap();
+    let server = McpServer::new(through_mcp.path().to_path_buf());
+    let response = call(&server, 27, "grimoire_build", json!({}));
+    assert_eq!(response["result"]["isError"], false, "{response}");
     assert_eq!(
         fs::read(direct.path().join("dist/main.css")).unwrap(),
         fs::read(through_mcp.path().join("dist/main.css")).unwrap()
     );
-    let mcp_config: Value = serde_json::from_slice(
-        &fs::read(
-            through_mcp
-                .path()
-                .join("grimoire/config/grimoire.config.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(mcp_config["version"], env!("CARGO_PKG_VERSION"));
-}
-
-#[test]
-fn shorten_is_the_existing_public_shorten_call_with_the_fixed_root() {
-    let direct = fixture();
-    let through_mcp = fixture();
-
-    shorten(direct.path()).unwrap();
-    let response = call(
-        &McpServer::new(through_mcp.path().to_path_buf()),
-        22,
-        "grimoire_shorten",
-        json!({}),
+    let removed = call(
+        &server,
+        28,
+        "grimoire_build",
+        json!({"force_version_update": true}),
     );
-
-    assert_eq!(response["result"]["structuredContent"]["data"], Value::Null);
-    assert_eq!(response["result"]["isError"], false);
-    let direct_source = fs::read(direct.path().join("src/index.html")).unwrap();
-    let mcp_source = fs::read(through_mcp.path().join("src/index.html")).unwrap();
-    assert_eq!(direct_source, mcp_source);
-    let direct_source = String::from_utf8(direct_source).unwrap();
     assert!(
-        direct_source.contains("bd-rad=0.375rem"),
-        "shortened source: {direct_source}"
+        removed.get("error").is_some() || removed["result"]["isError"] == true,
+        "{removed}"
     );
 }
 
 #[test]
 fn explain_success_is_exactly_the_existing_analyzer_result() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let expected =
-        serde_json::to_value(Analyzer::explain_class_token(dir.path(), "box=10px_20px").unwrap())
+        serde_json::to_value(Analyzer::explain_class_token(dir.path(), "box:10px_20px").unwrap())
             .unwrap();
     let response = call(
         &McpServer::new(dir.path().to_path_buf()),
         2,
         "grimoire_explain",
-        json!({"token":"box=10px_20px"}),
+        json!({"token":"box:10px_20px"}),
     );
     assert_eq!(response["result"]["structuredContent"]["data"], expected);
     assert_eq!(response["result"]["isError"], false);
@@ -789,6 +843,9 @@ fn explain_success_is_exactly_the_existing_analyzer_result() {
 
 #[test]
 fn explain_error_preserves_the_existing_domain_error() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let expected = Analyzer::explain_class_token(dir.path(), "not a spell")
         .unwrap_err()
@@ -805,6 +862,9 @@ fn explain_error_preserves_the_existing_domain_error() {
 
 #[test]
 fn project_knowledge_tools_match_existing_analyzer_results() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
 
@@ -829,6 +889,9 @@ fn project_knowledge_tools_match_existing_analyzer_results() {
 
 #[test]
 fn analysis_tools_match_existing_analyzer_results() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
 
@@ -858,6 +921,9 @@ fn analysis_tools_match_existing_analyzer_results() {
 
 #[test]
 fn refs_and_stats_are_direct_existing_analyzer_calls() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
 
@@ -865,11 +931,11 @@ fn refs_and_stats_are_direct_existing_analyzer_calls() {
         &server,
         16,
         "grimoire_refs",
-        json!({"kind":"spell","query":"display=flex"}),
+        json!({"kind":"spell","query":"display:flex"}),
     );
     assert_eq!(
         spell_refs["result"]["structuredContent"]["data"],
-        serde_json::to_value(Analyzer::refs_spell(dir.path(), "display=flex").unwrap()).unwrap()
+        serde_json::to_value(Analyzer::refs_spell(dir.path(), "display:flex").unwrap()).unwrap()
     );
 
     let scroll_refs = call(
@@ -933,10 +999,38 @@ fn refs_and_stats_are_direct_existing_analyzer_calls() {
         token_stats["result"]["structuredContent"]["data"],
         Analyzer::stats(dir.path(), None, Some("box"), 10).unwrap()
     );
+
+    // The CLI answers the same queries with the same data.
+    let cli = |args: &[&str]| -> Value {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_grimoire_css"))
+            .args(args)
+            .arg("--root")
+            .arg(dir.path())
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    assert_eq!(
+        cli(&["refs", "$primary"]),
+        auto_refs["result"]["structuredContent"]["data"]
+    );
+    assert_eq!(
+        cli(&["stats", "--token", "box", "--top", "10"]),
+        token_stats["result"]["structuredContent"]["data"]
+    );
 }
 
 #[test]
 fn initialize_resources_and_notifications_follow_the_mcp_adapter_boundary() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
     let initialized = server
@@ -1000,6 +1094,9 @@ fn initialize_resources_and_notifications_follow_the_mcp_adapter_boundary() {
 
 #[test]
 fn malformed_json_rpc_envelopes_receive_invalid_request_errors() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
 
@@ -1028,11 +1125,14 @@ fn malformed_json_rpc_envelopes_receive_invalid_request_errors() {
 
 #[test]
 fn invalid_adapter_arguments_do_not_reach_a_different_root_or_engine_rule() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
     for arguments in [
-        json!({"token":"display=flex","root":"/tmp/other"}),
-        json!({"token":"display=flex","path":"../other"}),
+        json!({"token":"display:flex","root":"/tmp/other"}),
+        json!({"token":"display:flex","path":"../other"}),
     ] {
         let response = call(&server, 14, "grimoire_explain", arguments);
         assert_eq!(response["error"]["code"], -32602);
@@ -1044,6 +1144,9 @@ fn invalid_adapter_arguments_do_not_reach_a_different_root_or_engine_rule() {
 
 #[test]
 fn component_resource_is_backed_by_the_existing_component_catalog() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let response = McpServer::new(dir.path().to_path_buf())
         .dispatch(json!({
@@ -1057,18 +1160,21 @@ fn component_resource_is_backed_by_the_existing_component_catalog() {
         serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         actual,
-        serde_json::to_value(grimoire_css_lib::component::get_all_components_map()).unwrap()
+        serde_json::to_value(grimoire_css_lib::component::get_all_components()).unwrap()
     );
 }
 
 #[test]
 fn read_only_tools_do_not_create_or_prune_project_directories() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let missing = tempdir().unwrap();
     let response = call(
         &McpServer::new(missing.path().to_path_buf()),
         40,
         "grimoire_explain",
-        json!({"token":"display=flex"}),
+        json!({"token":"display:flex"}),
     );
     assert_eq!(response["result"]["isError"], true);
     assert!(!missing.path().join("grimoire").exists());
@@ -1088,6 +1194,9 @@ fn read_only_tools_do_not_create_or_prune_project_directories() {
 
 #[test]
 fn tool_calls_discard_cli_messages_on_success_and_error() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = fixture();
     let server = McpServer::new(dir.path().to_path_buf());
 
@@ -1101,7 +1210,7 @@ fn tool_calls_discard_cli_messages_on_success_and_error() {
         &server,
         70,
         "grimoire_explain",
-        json!({"token":"invented=never"}),
+        json!({"token":"invented:never"}),
     );
     assert_eq!(response["result"]["isError"], true);
     assert!(grimoire_css_lib::get_logged_messages().is_empty());
@@ -1109,6 +1218,9 @@ fn tool_calls_discard_cli_messages_on_success_and_error() {
 
 #[test]
 fn validation_compiles_the_complete_token_including_quoted_values() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let server = McpServer::new(root.path().to_path_buf());
     let result = call(
@@ -1116,7 +1228,7 @@ fn validation_compiles_the_complete_token_including_quoted_values() {
         100,
         "grimoire_validate_spells",
         json!({
-            "tokens": ["content=\"hello\"", "content='hello'", "font-family=\"Open_Sans\"", "color=red\"junk"]
+            "tokens": ["content:\"hello\"", "content:'hello'", "font-family:\"Open_Sans\"", "color:red\"junk"]
         }),
     );
     let data = &result["result"]["structuredContent"]["data"];
@@ -1124,10 +1236,16 @@ fn validation_compiles_the_complete_token_including_quoted_values() {
     for i in [0, 1] {
         assert_eq!(data["items"][i]["valid"], true);
         assert!(
+            data["items"][i]["css"].as_str().unwrap().contains("hello"),
+            "{}",
+            data["items"][i]["css"]
+        );
+        // Preview CSS keeps the quotes as written.
+        assert!(
             data["items"][i]["css"]
                 .as_str()
                 .unwrap()
-                .contains("content: \"hello\"")
+                .contains(["content:\"hello\";", "content:'hello';"][i])
         );
     }
     assert!(
@@ -1141,12 +1259,15 @@ fn validation_compiles_the_complete_token_including_quoted_values() {
 
 #[test]
 fn import_rolls_back_new_and_replaced_files_when_browserslist_cannot_be_read() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for replace in [false, true] {
         let root = fixture();
         let path = root
             .path()
             .join("grimoire/config/grimoire.rollback.scrolls.json");
-        let original = br#"{"scrolls":[{"name":"old","spells":["color=blue"]}]}"#;
+        let original = br#"{"scrolls":[{"name":"old","spells":["color:blue"]}]}"#;
         if replace {
             fs::write(&path, original).unwrap();
         }
@@ -1172,6 +1293,9 @@ fn import_rolls_back_new_and_replaced_files_when_browserslist_cannot_be_read() {
 
 #[test]
 fn imported_css_keeps_selector_relations_in_the_actual_build() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (input, selector) in [
         (".card.active { color: red; }", ".card.active{"),
         (".card .child { color: red; }", ".card .child{"),
@@ -1209,12 +1333,15 @@ fn imported_css_keeps_selector_relations_in_the_actual_build() {
 
 #[test]
 fn unsupported_css_import_does_not_publish_or_replace_a_scroll_file() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let path = root
         .path()
         .join("grimoire/config/grimoire.unsupported.scrolls.json");
     let server = McpServer::new(root.path().to_path_buf());
-    let original = br#"{"scrolls":[{"name":"old","spells":["color=blue"]}]}"#;
+    let original = br#"{"scrolls":[{"name":"old","spells":["color:blue"]}]}"#;
     for replace in [false, true] {
         if replace {
             fs::write(&path, original).unwrap();
@@ -1224,7 +1351,7 @@ fn unsupported_css_import_does_not_publish_or_replace_a_scroll_file() {
             103,
             "grimoire_import_css",
             json!({
-                "content": ".card { color: red; } @layer utilities { .hidden { display: none; } }",
+                "content": ".card { color: red; } @font-face { .hidden { display: none; } }",
                 "import_name": "unsupported", "replace": replace
             }),
         );
@@ -1233,7 +1360,7 @@ fn unsupported_css_import_does_not_publish_or_replace_a_scroll_file() {
             response["result"]["structuredContent"]["error"]
                 .as_str()
                 .unwrap()
-                .contains("@layer")
+                .contains("@font-face")
         );
         if replace {
             assert_eq!(fs::read(&path).unwrap(), original);
@@ -1245,6 +1372,9 @@ fn unsupported_css_import_does_not_publish_or_replace_a_scroll_file() {
 
 #[test]
 fn migrated_media_lists_keep_all_alternatives_in_engine_generated_css() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet, traits::ToCss};
     let root = fixture();
     let response = call(
@@ -1286,6 +1416,9 @@ fn migrated_media_lists_keep_all_alternatives_in_engine_generated_css() {
 
 #[test]
 fn migrated_comment_separated_dimensions_compile_as_two_values() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let response = call(
         &McpServer::new(root.path().to_path_buf()),
@@ -1297,22 +1430,32 @@ fn migrated_comment_separated_dimensions_compile_as_two_values() {
     );
     let data = &response["result"]["structuredContent"]["data"];
     assert_eq!(data["valid"], true, "{response}");
-    assert!(
-        data["validation"]["items"][0]["css"]
-            .as_str()
-            .unwrap()
-            .contains("margin: 1px 2px")
-    );
+    // The preview keeps the comment as written; CSS reads a comment as whitespace, so a parser
+    // sees two values.
+    let css = data["validation"]["items"][0]["css"].as_str().unwrap();
+    assert!(css.contains("margin:1px/**/2px"), "{response}");
+    let parsed = lightningcss::stylesheet::StyleSheet::parse(css, Default::default())
+        .unwrap()
+        .to_css(lightningcss::printer::PrinterOptions {
+            minify: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .code;
+    assert!(parsed.contains("margin:1px 2px"), "{parsed}");
 }
 
 #[test]
 fn quoted_values_and_selector_whitespace_cannot_be_reinterpreted_as_spell_prefixes() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     for (token, expected) in [
-        ("content='a:b'", "content: \"a:b\""),
-        ("content='a}b'", "content: \"a}b\""),
-        ("content='a__b'", "content: \"a  b\""),
-        ("{__.child}color=red", " .child"),
+        ("content:'a:b'", "content:'a:b'"),
+        ("content:'a}b'", "content:'a}b'"),
+        ("content:'a__b'", "content:'a  b'"),
+        ("{__.child}color:red", " .child"),
     ] {
         let explained = Analyzer::explain_class_token(root.path(), token).unwrap();
         assert!(
@@ -1325,6 +1468,9 @@ fn quoted_values_and_selector_whitespace_cannot_be_reinterpreted_as_spell_prefix
 
 #[test]
 fn imported_css_preserves_literal_underscores_in_selectors_and_values() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::write(
         root.path().join("src/index.html"),
@@ -1360,6 +1506,9 @@ fn imported_css_preserves_literal_underscores_in_selectors_and_values() {
 
 #[test]
 fn imported_css_keeps_the_last_duplicate_declaration_in_cascade_order() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for input in [
         ".card {margin:1px;margin-left:2px;margin:1px}",
         ".card {margin:1px} .card {margin-left:2px} .card {margin:1px}",
@@ -1388,9 +1537,11 @@ fn imported_css_keeps_the_last_duplicate_declaration_in_cascade_order() {
 
 #[test]
 fn uncallable_scroll_names_are_rejected_before_import_publication() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for input in [
         r#".a\:b {color:red}"#,
-        r#".\31 23 {color:red}"#,
         ".a__b {color:red}",
         ".foo\u{00a0}bar {color:red}",
         r".foo\a0 bar {color:red}",
@@ -1405,7 +1556,7 @@ fn uncallable_scroll_names_are_rejected_before_import_publication() {
         let path = root
             .path()
             .join("grimoire/config/grimoire.names.scrolls.json");
-        let original = br#"{"scrolls":[{"name":"old","spells":["color=blue"]}]}"#;
+        let original = br#"{"scrolls":[{"name":"old","spells":["color:blue"]}]}"#;
         let expected_error =
             grimoire_css_lib::transmutator::transmute_css(input, Default::default())
                 .unwrap_err()
@@ -1455,6 +1606,9 @@ fn uncallable_scroll_names_are_rejected_before_import_publication() {
 
 #[test]
 fn migration_preserves_dollar_literals_without_changing_grimoire_variables() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::write(
         root.path().join("src/index.html"),
@@ -1462,8 +1616,8 @@ fn migration_preserves_dollar_literals_without_changing_grimoire_variables() {
     )
     .unwrap();
     let server = McpServer::new(root.path().to_path_buf());
-    let direct = Analyzer::explain_class_token(root.path(), "color=$primary").unwrap();
-    assert!(direct.css.contains("color: red"), "{}", direct.css);
+    let direct = Analyzer::explain_class_token(root.path(), "color:$primary").unwrap();
+    assert!(direct.css.contains("color:#ff0000"), "{}", direct.css);
     let response = call(
         &server,
         120,
@@ -1486,6 +1640,9 @@ fn migration_preserves_dollar_literals_without_changing_grimoire_variables() {
 
 #[test]
 fn migration_accepts_empty_custom_properties_in_the_actual_build() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::write(
         root.path().join("src/index.html"),
@@ -1511,18 +1668,21 @@ fn migration_accepts_empty_custom_properties_in_the_actual_build() {
 
 #[test]
 fn migration_rejects_component_scroll_collisions_in_preview_and_import() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let config_dir = root.path().join("grimoire/config");
     fs::write(
         config_dir.join("grimoire.custom.scrolls.json"),
-        r#"{"scrolls":[{"name":"color","spells":[],"spellsByArgs":{"1":["background=$1"]}}]}"#,
+        r#"{"scrolls":[{"name":"color","spells":[],"spellsByArgs":{"1":["background:$1"]}}]}"#,
     )
     .unwrap();
     let server = McpServer::new(root.path().to_path_buf());
-    let direct = Analyzer::explain_class_token(root.path(), "color=red").unwrap();
-    assert!(direct.css.contains("background: red"), "{}", direct.css);
+    let direct = Analyzer::explain_class_token(root.path(), "color:red").unwrap();
+    assert!(direct.css.contains("background:red"), "{}", direct.css);
     let target = config_dir.join("grimoire.collision.scrolls.json");
-    let original = br#"{"scrolls":[{"name":"old","spells":["display=block"]}]}"#;
+    let original = br#"{"scrolls":[{"name":"old","spells":["display:block"]}]}"#;
     for replace in [false, true] {
         if replace {
             fs::write(&target, original).unwrap();
@@ -1553,6 +1713,9 @@ fn migration_rejects_component_scroll_collisions_in_preview_and_import() {
 
 #[test]
 fn replacement_validates_against_the_scrolls_that_will_remain() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::write(
         root.path().join("src/index.html"),
@@ -1564,7 +1727,7 @@ fn replacement_validates_against_the_scrolls_that_will_remain() {
         .join("grimoire/config/grimoire.replace.scrolls.json");
     fs::write(
         &target,
-        r#"{"scrolls":[{"name":"color","spells":["background=blue"]}]}"#,
+        r#"{"scrolls":[{"name":"color","spells":["background:blue"]}]}"#,
     )
     .unwrap();
     let response = call(
@@ -1587,6 +1750,9 @@ fn replacement_validates_against_the_scrolls_that_will_remain() {
 
 #[test]
 fn migration_preserves_dollar_delimiter_tokens_in_custom_properties() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{properties::Property, rules::CssRule, stylesheet::StyleSheet};
     let root = fixture();
     fs::write(
@@ -1628,6 +1794,9 @@ fn migration_preserves_dollar_delimiter_tokens_in_custom_properties() {
 
 #[test]
 fn imported_css_preserves_decoded_string_values_and_line_continuations() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     for value in [
         "a\tb",
@@ -1679,6 +1848,9 @@ fn imported_css_preserves_decoded_string_values_and_line_continuations() {
 
 #[test]
 fn imported_css_preserves_decoded_attribute_string_values() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     for value in [
         "a\tb",
@@ -1723,12 +1895,15 @@ fn imported_css_preserves_decoded_attribute_string_values() {
 
 #[test]
 fn cascade_rejection_is_shared_by_preview_and_import_without_file_changes() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for replace in [false, true] {
         let root = fixture();
         let path = root
             .path()
             .join("grimoire/config/grimoire.cascade.scrolls.json");
-        let original = br#"{"scrolls":[{"name":"old","spells":["color=red"]}]}"#;
+        let original = br#"{"scrolls":[{"name":"old","spells":["color:red"]}]}"#;
         if replace {
             fs::write(&path, original).unwrap();
         }
@@ -1761,6 +1936,9 @@ fn cascade_rejection_is_shared_by_preview_and_import_without_file_changes() {
 
 #[test]
 fn order_independent_imports_build_with_either_html_class_order() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for classes in ["a b", "b a"] {
         let root = fixture();
         fs::write(
@@ -1785,7 +1963,10 @@ fn order_independent_imports_build_with_either_html_class_order() {
 }
 
 #[test]
-fn ordinary_scroll_order_and_shared_css_fallback_remain_available() {
+fn ordinary_scroll_order_is_canonical_and_shared_css_keeps_source_order() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for classes in ["a b", "b a"] {
         let root = fixture();
         fs::write(
@@ -1798,19 +1979,18 @@ fn ordinary_scroll_order_and_shared_css_fallback_remain_available() {
         let config_path = root.path().join("grimoire/config/grimoire.config.json");
         let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
         config["scrolls"] = json!([
-            {"name":"a","spells":["color=red"]},
-            {"name":"b","spells":["color=blue"]}
+            {"name":"a","spells":["color:red"]},
+            {"name":"b","spells":["color:blue"]}
         ]);
         let shared_output = root.path().join("dist/legacy.css");
-        config["shared"] = json!([{"outputPath":shared_output,"styles":[original_css]}]);
+        config["shared"] = json!([{"output":shared_output,"styles":[original_css]}]);
         fs::write(config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
-        build_with_options(root.path(), false).unwrap();
+        build(root.path()).unwrap();
         let ordinary = fs::read_to_string(root.path().join("dist/main.css")).unwrap();
         let (a, b) = (ordinary.find(".a{").unwrap(), ordinary.find(".b{").unwrap());
-        assert_eq!(
+        assert!(
             a < b,
-            classes == "a b",
-            "ordinary Scroll order changed: {ordinary}"
+            "ordinary Scroll order depends on {classes}: {ordinary}"
         );
         let legacy = fs::read_to_string(shared_output).unwrap();
         assert!(
@@ -1822,6 +2002,9 @@ fn ordinary_scroll_order_and_shared_css_fallback_remain_available() {
 
 #[test]
 fn imported_css_preserves_whitespace_characters_inside_identifiers() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     for source in [
         ".card .foo\u{00a0}bar{color:red}",
@@ -1871,6 +2054,9 @@ fn imported_css_preserves_whitespace_characters_inside_identifiers() {
 
 #[test]
 fn relative_url_file_import_rejects_before_publication_or_replacement() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for replace in [false, true] {
         let root = fixture();
         let styles = root.path().join("src/styles");
@@ -1884,7 +2070,7 @@ fn relative_url_file_import_rejects_before_publication_or_replacement() {
         let target = root
             .path()
             .join("grimoire/config/grimoire.urls.scrolls.json");
-        let previous = br#"{"scrolls":[{"name":"old","spells":["color=red"]}]}"#;
+        let previous = br#"{"scrolls":[{"name":"old","spells":["color:red"]}]}"#;
         if replace {
             fs::write(&target, previous).unwrap();
         }
@@ -1913,6 +2099,9 @@ fn relative_url_file_import_rejects_before_publication_or_replacement() {
 
 #[test]
 fn imported_css_keeps_function_lookalikes_as_css_data() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     for declaration in [
         r#"content: "mfs(14px 16px 380px 800px)""#,
@@ -1969,13 +2158,16 @@ fn imported_css_keeps_function_lookalikes_as_css_data() {
 
 #[test]
 fn explicit_grimoire_function_calls_still_evaluate() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let result = Analyzer::validate_spells(
         root.path(),
         &[
-            "width=mfs(14px_16px_380px_800px)".into(),
-            "width=mrs(14px_16px_380px_800px)".into(),
-            "color=g-invert(#ffffff)".into(),
+            "width:mfs(14px_16px_380px_800px)".into(),
+            "width:mrs(14px_16px_380px_800px)".into(),
+            "color:g-invert(#ffffff)".into(),
         ],
     )
     .unwrap();
@@ -1998,6 +2190,9 @@ fn explicit_grimoire_function_calls_still_evaluate() {
 
 #[test]
 fn migrated_animation_references_do_not_inject_grimoire_keyframes() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     for declaration in [
         "animation: bounce-bottom 1s",
@@ -2060,6 +2255,9 @@ fn migrated_animation_references_do_not_inject_grimoire_keyframes() {
 
 #[test]
 fn explicit_grimoire_animations_still_include_their_keyframes() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::create_dir_all(root.path().join("grimoire/animations")).unwrap();
     fs::write(
@@ -2069,8 +2267,8 @@ fn explicit_grimoire_animations_still_include_their_keyframes() {
     )
     .unwrap();
     for (token, name) in [
-        ("animation=bounce-bottom_1s", "bounce-bottom"),
-        ("animation-name=project-animation", "project-animation"),
+        ("animation:bounce-bottom_1s", "bounce-bottom"),
+        ("animation-name:project-animation", "project-animation"),
     ] {
         let result = Analyzer::explain_class_token(root.path(), token).unwrap();
         let value = serde_json::to_value(result).unwrap();
@@ -2086,6 +2284,9 @@ fn explicit_grimoire_animations_still_include_their_keyframes() {
 
 #[test]
 fn migrated_property_names_follow_css_case_rules() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     fs::write(
         root.path().join("src/index.html"),
@@ -2115,13 +2316,16 @@ fn migrated_property_names_follow_css_case_rules() {
 
 #[test]
 fn css_property_aliases_are_rejected_before_import_publication() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for property in ["c", "W", "disp", "anim", "g-anim"] {
         let source = format!(".card {{{property}:initial}}");
         let root = fixture();
         let target = root
             .path()
             .join("grimoire/config/grimoire.alias.scrolls.json");
-        let original = br#"{"scrolls":[{"name":"previous","spells":["color=red"]}]}"#;
+        let original = br#"{"scrolls":[{"name":"previous","spells":["color:red"]}]}"#;
         fs::write(&target, original).unwrap();
         let server = McpServer::new(root.path().to_path_buf());
         for tool in ["grimoire_transmute_css", "grimoire_import_css"] {
@@ -2147,6 +2351,9 @@ fn css_property_aliases_are_rejected_before_import_publication() {
 
 #[test]
 fn migrated_media_types_do_not_activate_grimoire_breakpoints() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet, traits::ToCss};
     for name in ["sm", "md", "lg", "xl"] {
         let root = fixture();
@@ -2180,13 +2387,16 @@ fn migrated_media_types_do_not_activate_grimoire_breakpoints() {
 
 #[test]
 fn authored_spells_preserve_escapes_aliases_and_breakpoints() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = fixture();
     let tokens = [
-        r"font-family=O\'Reilly",
-        r#"--name=escaped\"quote"#,
-        "c=red",
-        "w=10px",
-        "sm__disp=block",
+        r"font-family:O\'Reilly",
+        r#"--name:escaped\"quote"#,
+        "color:red",
+        "width:10px",
+        "sm__display:block",
     ];
     let result = Analyzer::validate_spells(root.path(), &tokens.map(str::to_string)).unwrap();
     assert!(result.valid, "{result:?}");
@@ -2195,7 +2405,7 @@ fn authored_spells_preserve_escapes_aliases_and_breakpoints() {
     assert!(result.items[4].css.as_ref().unwrap().contains("640px"));
     let invalid = Analyzer::validate_spells(
         root.path(),
-        &["content='unclosed".into(), "width=calc(1px".into()],
+        &["content:'unclosed".into(), "width:calc(1px".into()],
     )
     .unwrap();
     assert!(invalid.items.iter().all(|item| !item.valid));
@@ -2203,6 +2413,9 @@ fn authored_spells_preserve_escapes_aliases_and_breakpoints() {
 
 #[test]
 fn imported_unicode_scroll_names_are_found_in_html_and_built() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, selector::Component, stylesheet::StyleSheet};
     for name in ["карточка", "café", "卡片", "foo\u{200b}bar"] {
         let root = fixture();
@@ -2237,7 +2450,10 @@ fn imported_unicode_scroll_names_are_found_in_html_and_built() {
 
 #[test]
 fn unsupported_custom_property_names_cannot_publish_or_replace_an_import() {
-    let source = r".card{--foo\=bar:red;color:var(--foo\=bar)}";
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let source = r".card{--foo\:bar:red;color:var(--foo\:bar)}";
     let expected_error = grimoire_css_lib::transmutator::transmute_css(source, Default::default())
         .unwrap_err()
         .to_string();
@@ -2250,7 +2466,7 @@ fn unsupported_custom_property_names_cannot_publish_or_replace_an_import() {
     let target = root
         .path()
         .join("grimoire/config/grimoire.property.scrolls.json");
-    let original = br#"{"scrolls":[{"name":"old","spells":["color=blue"]}]}"#;
+    let original = br#"{"scrolls":[{"name":"old","spells":["color:blue"]}]}"#;
     let server = McpServer::new(root.path().to_path_buf());
     for replace in [false, true] {
         if replace {
@@ -2287,6 +2503,9 @@ fn unsupported_custom_property_names_cannot_publish_or_replace_an_import() {
 
 #[test]
 fn imported_custom_property_names_and_references_survive_build() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use lightningcss::{rules::CssRule, stylesheet::StyleSheet};
     let source = r".card{--Foo:red;--foo_bar:blue;--foo--bar:green;--fo\6f :black;color:var(--Foo);background-color:var(--foo_bar);border-color:var(--foo--bar);outline-color:var(--fo\6f )}";
     let root = fixture();
@@ -2320,10 +2539,13 @@ fn imported_custom_property_names_and_references_survive_build() {
 
 #[test]
 fn commented_scroll_prefixes_keep_rules_in_mcp_validation_and_build() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (spell, expected) in [
-        ("{/*don't*/_p}color=red", ".card p{color:red}"),
+        ("{/*don't*/_p}color:red", ".card p{color:red}"),
         (
-            "(min-width:600px)/*don't*/__color=red",
+            "(min-width:600px)/*don't*/__color:red",
             "@media (width>=600px){.card{color:red}}",
         ),
     ] {
@@ -2351,7 +2573,7 @@ fn commented_scroll_prefixes_keep_rules_in_mcp_validation_and_build() {
             data["items"][0]["css"]
                 .as_str()
                 .unwrap()
-                .contains("color: red"),
+                .contains("color:red"),
             "{response}"
         );
         let response = call(&server, 173, "grimoire_build", json!({}));
@@ -2361,4 +2583,31 @@ fn commented_scroll_prefixes_keep_rules_in_mcp_validation_and_build() {
             expected
         );
     }
+}
+
+#[test]
+fn successful_tool_envelope_preserves_string_id_and_both_content_forms() {
+    let _fixture = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = fixture();
+    let server = McpServer::new(dir.path().to_path_buf());
+    let id = "🦀 \"request\"\n";
+    let actual = server
+        .dispatch(json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "grimoire_refs", "arguments": {
+                "kind": "variable", "query": "$absent"
+            }}
+        }))
+        .unwrap();
+    assert_eq!(
+        actual,
+        json!({
+            "jsonrpc": "2.0", "id": id, "result": {
+                "content": [{"type": "text", "text": "[]"}],
+                "structuredContent": {"data": []}, "isError": false
+            }
+        })
+    );
 }

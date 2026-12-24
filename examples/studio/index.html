@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Morrow Studio — shape your space</title>
+    <meta
+      name="description"
+      content="A live multi-site editor powered by Grimoire CSS and Tailwind."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"
+    />
+    <link rel="stylesheet" href="editor.css" />
+    <script type="module" src="editor.mjs"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a href="/" class="wordmark">morrow<span>studio</span></a
+      ><span class="top-note">TEN SPACES. ONE CREATIVE HOME.</span
+      ><a
+        id="published"
+        target="_blank"
+        href="/.output/grimoire/apps/site-0/index.html"
+        >Open built site ↗</a
+      >
+    </header>
+    <main class="workspace">
+      <aside>
+        <p class="eyebrow">YOUR WORKSPACE</p>
+        <h1>Shape your<br />next chapter.</h1>
+        <p class="intro">
+          A place that feels like you.<br />Make it yours, as you go.
+        </p>
+        <form id="controls">
+          <label>Location<select name="project" id="project"></select></label>
+          <fieldset>
+            <legend>01 / Identity</legend>
+            <label
+              >Brand color<input
+                name="brand"
+                value="#245c46"
+                spellcheck="false"
+            /></label>
+            <div class="presets">
+              <button
+                type="button"
+                data-brand="#245c46"
+                aria-label="Forest brand"
+                style="--swatch: #245c46"
+              ></button
+              ><button
+                type="button"
+                data-brand="#a44a22"
+                aria-label="Clay brand"
+                style="--swatch: #a44a22"
+              ></button
+              ><button
+                type="button"
+                data-brand="hsl(252 40% 45%)"
+                aria-label="Iris brand"
+                style="--swatch: #5745a1"
+              ></button
+              ><button
+                type="button"
+                data-brand="#d8ad4a"
+                aria-label="Sun brand"
+                style="--swatch: #d8ad4a"
+              ></button>
+            </div>
+            <label class="check"
+              ><input type="checkbox" name="dark" /> Evening atmosphere</label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>02 / Space & rhythm</legend>
+            <label
+              >Arrangement<select name="layout">
+                <option value="grid">Open gallery</option>
+                <option value="list">Editorial list</option>
+              </select></label
+            ><label
+              >Space between cards <output id="gap-value">20 px</output
+              ><input
+                type="range"
+                name="gap"
+                min="8"
+                max="40"
+                value="20" /></label
+            ><label
+              >Corner radius <output id="radius-value">16 px</output
+              ><input
+                type="range"
+                name="radius"
+                min="0"
+                max="32"
+                value="16" /></label
+            ><label
+              >Available spaces<select name="rooms">
+                <option>1</option>
+                <option>2</option>
+                <option selected>3</option>
+                <option>4</option>
+                <option>5</option>
+                <option>6</option>
+              </select></label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>03 / CSS engine</legend>
+            <label class="sr-only" for="engine">CSS engine</label
+            ><select id="engine" name="stack">
+              <option value="grimoire">Grimoire CSS</option>
+              <option value="tailwind">Tailwind CSS</option>
+            </select>
+          </fieldset>
+        </form>
+        <p class="aside-note">
+          Your changes stay in this preview.<br />Each location has its own
+          design.
+        </p>
+      </aside>
+      <section class="canvas">
+        <div class="preview-toolbar">
+          <span><i></i> LIVE PREVIEW</span
+          ><span id="location-name">Warsaw · Riverside</span>
+          <div>
+            <button
+              id="desktop"
+              aria-label="Desktop preview"
+              aria-pressed="true"
+            >
+              Desktop</button
+            ><button
+              id="mobile"
+              aria-label="Mobile preview"
+              aria-pressed="false"
+            >
+              Mobile
+            </button>
+          </div>
+        </div>
+        <div class="frame-wrap">
+          <iframe title="Live location website" id="preview"></iframe>
+        </div>
+        <div class="statusbar">
+          <span id="status" role="status">Preparing your workspace…</span
+          ><span id="palette"></span>
+        </div>
+        <details>
+          <summary>Behind the preview</summary>
+          <p id="receipt">
+            The selected engine compiles each change in memory.
+          </p>
+          <pre id="css-preview"></pre>
+        </details>
+      </section>
+    </main>
+  </body>
+</html>

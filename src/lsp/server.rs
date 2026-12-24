@@ -2,7 +2,10 @@
 //!
 //! This module is used by the `grimoire_css_lsp` binary.
 
-use crate::{Spell, analyzer::Analyzer};
+use crate::{
+    SourceText, Spell,
+    analyzer::{AnalysisSnapshot, AnalysisWorkspace, Analyzer},
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -26,6 +29,7 @@ fn lsp_execute_commands() -> Vec<String> {
         "grimoirecss.entityDetails".to_string(),
         // Editor UI helpers
         "grimoirecss.documentSpells".to_string(),
+        "grimoirecss.tokenAt".to_string(),
         "grimoirecss.index".to_string(),
         "grimoirecss.lint".to_string(),
         "grimoirecss.configSummary".to_string(),
@@ -40,28 +44,18 @@ fn lsp_execute_commands() -> Vec<String> {
 #[derive(Debug, Default)]
 struct State {
     root_dir: Option<PathBuf>,
-    open_documents: HashMap<PathBuf, String>,
-    cache: AnalysisCache,
+    workspace: Option<Arc<AnalysisWorkspace>>,
 }
 
-#[derive(Debug, Default)]
-struct AnalysisCache {
-    index0: Option<crate::analyzer::IndexResult>,
-    lint: Option<crate::analyzer::LintResult>,
-    refs_scroll: HashMap<String, Vec<crate::analyzer::ScrollReference>>,
-    refs_gvar: HashMap<String, Vec<crate::analyzer::GrimoireVariableReference>>,
-    refs_spell: HashMap<String, Vec<crate::analyzer::SpellReference>>,
-    list_gvars: Option<Vec<crate::analyzer::GrimoireVariableDefinition>>,
+struct CancelOnDrop {
+    cancel: crate::Cancellation,
+    armed: bool,
 }
-
-impl AnalysisCache {
-    fn invalidate(&mut self) {
-        self.index0 = None;
-        self.lint = None;
-        self.refs_scroll.clear();
-        self.refs_gvar.clear();
-        self.refs_spell.clear();
-        self.list_gvars = None;
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancel.cancel()
+        }
     }
 }
 
@@ -77,172 +71,294 @@ enum EntityAtCursor {
     GrimoireVariable(String),
 }
 
+struct CursorToken {
+    token: String,
+    span: (usize, usize),
+    range: Range,
+    cursor: usize,
+    config: Option<Arc<crate::config::ConfigFs>>,
+}
+impl CursorToken {
+    fn variable(&self) -> Option<String> {
+        extract_dollar_identifier_at(&self.token, self.cursor)
+    }
+}
+
 impl Backend {
     async fn root_dir(&self) -> Option<PathBuf> {
         self.state.read().await.root_dir.clone()
     }
 
-    async fn set_root_dir(&self, root: PathBuf) {
+    async fn workspace(&self) -> JsonRpcResult<Arc<AnalysisWorkspace>> {
+        self.state
+            .read()
+            .await
+            .workspace
+            .clone()
+            .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))
+    }
+    async fn set_root_dir(&self, root: PathBuf) -> JsonRpcResult<()> {
+        let path = root.clone();
+        let workspace = tokio::task::spawn_blocking(move || AnalysisWorkspace::open(&path))
+            .await
+            .map_err(to_jsonrpc)?
+            .map_err(to_analysis_error)?;
         let mut state = self.state.write().await;
         state.root_dir = Some(root);
-        state.cache.invalidate();
+        state.workspace = Some(workspace);
+        Ok(())
     }
-
-    async fn update_open_document(&self, file_path: PathBuf, content: String) {
-        let mut state = self.state.write().await;
-        state.open_documents.insert(file_path, content);
+    async fn query<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&AnalysisSnapshot, &crate::Cancellation) -> Result<T, crate::GrimoireCssError>
+        + Send
+        + 'static,
+    ) -> JsonRpcResult<T> {
+        let workspace = self.workspace().await?;
+        let task = workspace.task().map_err(to_analysis_error)?;
+        let mut guard = CancelOnDrop {
+            cancel: task.cancellation(),
+            armed: true,
+        };
+        let result = tokio::task::spawn_blocking(move || task.query(work))
+            .await
+            .map_err(to_jsonrpc)?;
+        guard.armed = false;
+        result.map_err(to_analysis_error)
     }
-
+    async fn model<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path, &crate::Cancellation) -> Result<T, crate::GrimoireCssError>
+        + Send
+        + 'static,
+    ) -> JsonRpcResult<T> {
+        let workspace = self.workspace().await?;
+        let task = workspace.task().map_err(to_analysis_error)?;
+        let mut guard = CancelOnDrop {
+            cancel: task.cancellation(),
+            armed: true,
+        };
+        let result = tokio::task::spawn_blocking(move || task.model(work))
+            .await
+            .map_err(to_jsonrpc)?;
+        guard.armed = false;
+        result.map_err(to_analysis_error)
+    }
+    async fn update_open_document(
+        &self,
+        file_path: PathBuf,
+        version: i64,
+        content: String,
+        open: bool,
+    ) {
+        let result = self.workspace().await.and_then(|workspace| {
+            if open {
+                workspace
+                    .open_document(&file_path, version, content)
+                    .map(|_| true)
+                    .map_err(to_analysis_error)
+            } else {
+                workspace
+                    .change_document(&file_path, version, content)
+                    .map_err(to_analysis_error)
+            }
+        });
+        if let Err(error) = result {
+            self.client
+                .log_message(MessageType::ERROR, error.message.to_string())
+                .await;
+        }
+    }
     async fn remove_open_document(&self, file_path: &Path) {
-        self.state.write().await.open_documents.remove(file_path);
-    }
-
-    async fn invalidate_cache(&self) {
-        self.state.write().await.cache.invalidate();
-    }
-
-    async fn read_document_text(&self, file_path: &Path) -> std::io::Result<String> {
-        if let Some(s) = self.state.read().await.open_documents.get(file_path) {
-            return Ok(s.clone());
+        if let Ok(workspace) = self.workspace().await
+            && let Err(error) = workspace.close_document(file_path)
+        {
+            self.client
+                .log_message(MessageType::ERROR, error.to_string())
+                .await;
         }
-
-        std::fs::read_to_string(file_path)
     }
-
-    async fn cached_index0(&self, root: &Path) -> JsonRpcResult<crate::analyzer::IndexResult> {
-        if let Some(idx) = self.state.read().await.cache.index0.clone() {
-            return Ok(idx);
+    async fn read_document(
+        &self,
+        file_path: &Path,
+        optional: bool,
+    ) -> JsonRpcResult<Option<Arc<SourceText>>> {
+        let workspace = self.workspace().await?;
+        let task = workspace.task().map_err(to_analysis_error)?;
+        let path = file_path.to_owned();
+        let mut guard = CancelOnDrop {
+            cancel: task.cancellation(),
+            armed: true,
+        };
+        let result = tokio::task::spawn_blocking(move || task.document(&path))
+            .await
+            .map_err(to_jsonrpc)?;
+        guard.armed = false;
+        match result {
+            Err(crate::GrimoireCssError::Io(error))
+                if optional && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(to_analysis_error(error)),
+            Ok(source) => source
+                .content()
+                .cloned()
+                .map(Some)
+                .ok_or_else(JsonRpcError::internal_error),
         }
-
-        let computed = Analyzer::index(root, 0).map_err(to_jsonrpc)?;
-        self.state.write().await.cache.index0 = Some(computed.clone());
-        Ok(computed)
     }
-
-    async fn cached_lint(&self, root: &Path) -> JsonRpcResult<crate::analyzer::LintResult> {
-        if let Some(lint) = self.state.read().await.cache.lint.clone() {
-            return Ok(lint);
-        }
-
-        let computed = Analyzer::lint(root).map_err(to_jsonrpc)?;
-        self.state.write().await.cache.lint = Some(computed.clone());
-        Ok(computed)
+    async fn read_document_text(&self, path: &Path) -> JsonRpcResult<Arc<SourceText>> {
+        self.read_document(path, false)
+            .await?
+            .ok_or_else(JsonRpcError::internal_error)
     }
-
+    async fn cached_lint(&self, _root: &Path) -> JsonRpcResult<crate::analyzer::LintResult> {
+        self.query(|snapshot, _| Analyzer::lint_snapshot(snapshot))
+            .await
+    }
     async fn cached_refs_scroll(
         &self,
-        root: &Path,
-        scroll_name: &str,
+        _root: &Path,
+        name: &str,
     ) -> JsonRpcResult<Vec<crate::analyzer::ScrollReference>> {
-        if let Some(v) = self
-            .state
-            .read()
+        let name = name.to_owned();
+        self.query(move |snapshot, _| Analyzer::refs_scroll_snapshot(snapshot, &name))
             .await
-            .cache
-            .refs_scroll
-            .get(scroll_name)
-            .cloned()
-        {
-            return Ok(v);
-        }
-
-        // Use cached index (fast) instead of rescanning for each scroll.
-        let idx = self.cached_index0(root).await?;
-        let mut refs: Vec<crate::analyzer::ScrollReference> = idx
-            .scroll_references
-            .into_iter()
-            .filter(|r| r.scroll == scroll_name)
-            .collect();
-        refs.sort_by(|a, b| {
-            a.occurrence
-                .file
-                .cmp(&b.occurrence.file)
-                .then_with(|| a.occurrence.byte_offset.cmp(&b.occurrence.byte_offset))
-        });
-
-        self.state
-            .write()
-            .await
-            .cache
-            .refs_scroll
-            .insert(scroll_name.to_string(), refs.clone());
-        Ok(refs)
     }
-
     async fn cached_refs_grimoire_variable(
         &self,
-        root: &Path,
-        var_name: &str,
+        _root: &Path,
+        name: &str,
     ) -> JsonRpcResult<Vec<crate::analyzer::GrimoireVariableReference>> {
-        if let Some(v) = self
-            .state
-            .read()
+        let name = name.to_owned();
+        self.query(move |snapshot, _| Analyzer::refs_grimoire_variable_snapshot(snapshot, &name))
             .await
-            .cache
-            .refs_gvar
-            .get(var_name)
-            .cloned()
-        {
-            return Ok(v);
-        }
-
-        let computed = Analyzer::refs_grimoire_variable(root, var_name).map_err(to_jsonrpc)?;
-        self.state
-            .write()
-            .await
-            .cache
-            .refs_gvar
-            .insert(var_name.to_string(), computed.clone());
-        Ok(computed)
     }
-
-    async fn cached_refs_spell(
-        &self,
-        root: &Path,
-        raw_spell: &str,
-    ) -> JsonRpcResult<Vec<crate::analyzer::SpellReference>> {
-        if let Some(v) = self
-            .state
-            .read()
-            .await
-            .cache
-            .refs_spell
-            .get(raw_spell)
-            .cloned()
-        {
-            return Ok(v);
-        }
-
-        let computed = Analyzer::refs_spell(root, raw_spell).map_err(to_jsonrpc)?;
-        self.state
-            .write()
-            .await
-            .cache
-            .refs_spell
-            .insert(raw_spell.to_string(), computed.clone());
-        Ok(computed)
-    }
-
     async fn cached_list_grimoire_variables(
         &self,
-        root: &Path,
+        _root: &Path,
     ) -> JsonRpcResult<Vec<crate::analyzer::GrimoireVariableDefinition>> {
-        if let Some(v) = self.state.read().await.cache.list_gvars.clone() {
-            return Ok(v);
-        }
-
-        let computed = Analyzer::list_grimoire_variables(root).map_err(to_jsonrpc)?;
-        self.state.write().await.cache.list_gvars = Some(computed.clone());
-        Ok(computed)
+        self.model(|root, _| Analyzer::list_grimoire_variables(root))
+            .await
     }
-
-    async fn load_config(&self) -> JsonRpcResult<crate::config::ConfigFs> {
+    async fn project_matching_locations(
+        &self,
+        needles: Vec<String>,
+    ) -> JsonRpcResult<Vec<Location>> {
+        let display_root = self
+            .root_dir()
+            .await
+            .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
+        let canonical_root = self.workspace().await?.root().to_owned();
+        self.query(move |snapshot, cancel| {
+            let cfg = snapshot.config();
+            let mut locations = Vec::new();
+            for (path, view) in snapshot.project_sources() {
+                cancel.control().check()?;
+                let view = view
+                    .map_err(|message| crate::GrimoireCssError::InvalidInput(message.to_owned()))?;
+                for item in view.occurrences() {
+                    let Some(spell) = Spell::new_with_names(
+                        item.token,
+                        &cfg.shared_spells,
+                        &cfg.scrolls,
+                        &cfg.names,
+                        item.byte_span,
+                        None,
+                    )?
+                    else {
+                        continue;
+                    };
+                    let matched = if let Some(expanded) = &spell.scroll_spells {
+                        expanded.iter().any(|spell| {
+                            needles
+                                .iter()
+                                .any(|needle| spell.raw_spell.contains(needle))
+                        })
+                    } else {
+                        needles
+                            .iter()
+                            .any(|needle| spell.raw_spell.contains(needle))
+                    };
+                    let display_path = path
+                        .strip_prefix(&canonical_root)
+                        .map_or_else(|_| path.to_owned(), |relative| display_root.join(relative));
+                    if matched && let Some(uri) = Self::path_to_uri(&display_path) {
+                        locations.push(Location {
+                            uri,
+                            range: indexed_range(item.range),
+                        });
+                    }
+                }
+            }
+            Ok(locations)
+        })
+        .await
+    }
+    async fn locations(
+        &self,
+        occurrences: Vec<crate::analyzer::TokenOccurrence>,
+    ) -> JsonRpcResult<Vec<Option<Location>>> {
         let root = self
             .root_dir()
             .await
             .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
-
-        Analyzer::load_config(&root).map_err(to_jsonrpc)
+        let requested = occurrences.clone();
+        let workspace = self.workspace().await?;
+        let indexed = self
+            .query(move |snapshot, _| {
+                let mut wanted = std::collections::BTreeMap::<
+                    PathBuf,
+                    std::collections::BTreeSet<(usize, usize)>,
+                >::new();
+                for occ in &requested {
+                    let path = workspace.document_path(&root.join(&occ.file))?;
+                    wanted
+                        .entry(path)
+                        .or_default()
+                        .insert((occ.byte_offset, occ.byte_len));
+                }
+                let mut found = HashMap::new();
+                for (path, spans) in wanted {
+                    if let Some(view) = snapshot.document(&path)? {
+                        for item in view.occurrences() {
+                            if spans.contains(&item.byte_span) {
+                                found.insert(
+                                    (path.clone(), item.byte_span),
+                                    indexed_range(item.range),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(found)
+            })
+            .await?;
+        let workspace = self.workspace().await?;
+        let root = self.root_dir().await.unwrap();
+        let mut texts = HashMap::new();
+        let mut result = Vec::with_capacity(occurrences.len());
+        for occ in occurrences {
+            let path = workspace
+                .document_path(&root.join(&occ.file))
+                .map_err(to_analysis_error)?;
+            let location = if let Some(range) =
+                indexed.get(&(path.clone(), (occ.byte_offset, occ.byte_len)))
+            {
+                Self::path_to_uri(&root.join(&occ.file)).map(|uri| Location { uri, range: *range })
+            } else {
+                if !texts.contains_key(&path) {
+                    texts.insert(path.clone(), self.read_document_text(&path).await?);
+                }
+                location_in_text(&root, &occ, &texts[&path])
+            };
+            result.push(location);
+        }
+        Ok(result)
+    }
+    async fn load_config(&self) -> JsonRpcResult<crate::config::ConfigFs> {
+        self.model(|root, _| Analyzer::load_config(root)).await
     }
 
     fn uri_to_path(uri: &Url) -> Option<PathBuf> {
@@ -257,37 +373,86 @@ impl Backend {
         &self,
         file_path: &Path,
         position: Position,
-    ) -> JsonRpcResult<Option<(String, (usize, usize), String, usize)>> {
-        let content = self
-            .read_document_text(file_path)
-            .await
-            .map_err(to_jsonrpc)?;
-
-        let mut offset = position_to_offset_utf16(&content, position).ok_or_else(|| {
-            JsonRpcError::invalid_params("Position is out of bounds for this file")
-        })?;
-
-        if offset > 0 && offset == content.len() {
-            offset -= 1;
-        }
-
-        // If we're inside a JSON string literal (e.g. scroll spell in config), extract the whole
-        // decoded string so Spell parsing and `:`-containing tokens work.
+    ) -> JsonRpcResult<Option<CursorToken>> {
         if file_path
             .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-            && let Some((decoded, start, len)) =
-                extract_json_string_literal_at_byte_offset(&content, offset)
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
         {
-            return Ok(Some((decoded, (start, len), content, offset)));
+            let content = self.read_document_text(file_path).await?;
+            // JSON position/escape walking can cover a large admitted document.
+            // Keep it inside the existing bounded worker, like source queries.
+            return self
+                .model(move |_, _| {
+                    let result = (|| -> JsonRpcResult<Option<CursorToken>> {
+                        let offset =
+                            position_to_offset_utf16(&content, position).ok_or_else(|| {
+                                JsonRpcError::invalid_params("Position is outside this document")
+                            })?;
+                        if let Some((token, start, len)) =
+                            extract_json_string_literal_at_byte_offset(&content, offset)
+                        {
+                            let cursor =
+                                json_decoded_cursor(&content[start..start + len], offset - start)
+                                    .ok_or_else(JsonRpcError::internal_error)?;
+                            let range = text_range(&content, start, len)
+                                .ok_or_else(JsonRpcError::internal_error)?;
+                            return Ok(Some(CursorToken {
+                                token,
+                                span: (start, len),
+                                range,
+                                cursor,
+                                config: None,
+                            }));
+                        }
+                        Ok(None)
+                    })();
+                    Ok(result)
+                })
+                .await?;
         }
-
-        let Some((token, start, len)) = extract_token_at_byte_offset(&content, offset) else {
-            return Ok(None);
-        };
-
-        Ok(Some((token, (start, len), content, offset)))
+        let workspace = self.workspace().await?;
+        let path = workspace
+            .document_path(file_path)
+            .map_err(to_analysis_error)?;
+        self.query(move |snapshot, _| {
+            let Some(item) = snapshot
+                .document(&path)?
+                .and_then(|view| view.token_at_utf16(position.line, position.character))
+            else {
+                return Ok(None);
+            };
+            let line = position.line - item.range.start.line;
+            let column = if line == 0 {
+                position.character - item.range.start.utf16_column
+            } else {
+                position.character
+            };
+            let cursor = position_to_offset_utf16(item.token, Position::new(line, column))
+                .ok_or_else(|| {
+                    crate::GrimoireCssError::InvalidInput(
+                        "Cursor is not a UTF16 token boundary".into(),
+                    )
+                })?;
+            Ok(Some(CursorToken {
+                token: item.token.to_owned(),
+                span: item.byte_span,
+                range: indexed_range(item.range),
+                cursor,
+                config: Some(snapshot.config_handle()),
+            }))
+        })
+        .await
+    }
+    async fn cursor_config(
+        &self,
+        token: &CursorToken,
+    ) -> JsonRpcResult<Arc<crate::config::ConfigFs>> {
+        if let Some(config) = &token.config {
+            Ok(config.clone())
+        } else {
+            self.load_config().await.map(Arc::new)
+        }
     }
 
     async fn resolve_entity_at(
@@ -295,55 +460,39 @@ impl Backend {
         file_path: &Path,
         position: Position,
     ) -> JsonRpcResult<Option<EntityAtCursor>> {
-        let Some((token, (start, len), content, offset)) =
-            self.token_at_position(file_path, position).await?
-        else {
+        let Some(found) = self.token_at_position(file_path, position).await? else {
             return Ok(None);
         };
-
+        let token = &found.token;
+        let (start, len) = found.span;
         // Prefer the most specific thing under the cursor: `$var`, then scroll name.
-        if let Some(var) = extract_dollar_identifier_at(&content, offset) {
+        if let Some(var) = found.variable() {
             return Ok(Some(EntityAtCursor::GrimoireVariable(var)));
         }
 
-        // Templated scroll invocation: `g!scroll-name;` should behave like a scroll entity
-        // for definition/refs/details, while still allowing `Explain token` to use the full token.
-        if let Some(scroll_name) = Self::extract_templated_scroll_name(&token) {
-            return Ok(Some(EntityAtCursor::Scroll(scroll_name)));
-        }
-
-        let cfg = self.load_config().await?;
-        let spell = Spell::new(&token, &cfg.shared_spells, &cfg.scrolls, (start, len), None)
-            .map_err(to_jsonrpc)?;
+        let cfg = self.cursor_config(&found).await?;
+        let spell = Spell::new_with_names(
+            token,
+            &cfg.shared_spells,
+            &cfg.scrolls,
+            &cfg.names,
+            (start, len),
+            None,
+        )
+        .map_err(to_jsonrpc)?;
 
         let Some(spell) = spell else {
             return Ok(None);
         };
 
-        if spell.scroll_spells.is_some() && !spell.component().is_empty() {
+        if spell.scroll_spells.is_some()
+            && !spell.is_declaration_group()
+            && !spell.component().is_empty()
+        {
             Ok(Some(EntityAtCursor::Scroll(spell.component().to_string())))
         } else {
             Ok(None)
         }
-    }
-
-    fn extract_templated_scroll_name(token: &str) -> Option<String> {
-        let t = token.trim();
-        let rest = t.strip_prefix("g!")?;
-        let name = rest.strip_suffix(';')?;
-        if name.is_empty() {
-            return None;
-        }
-
-        // Keep this strict: templated scroll invocation grammar is `g!<scroll-name>;`.
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        {
-            return None;
-        }
-
-        Some(name.to_string())
     }
 
     async fn find_scroll_definition(&self, scroll_name: &str) -> JsonRpcResult<Option<Location>> {
@@ -379,7 +528,7 @@ impl Backend {
         let mut out = Vec::new();
 
         for file in files {
-            let Ok(content) = self.read_document_text(&file).await else {
+            let Some(content) = self.read_document(&file, true).await? else {
                 continue;
             };
 
@@ -452,7 +601,7 @@ impl Backend {
         let mut out = Vec::new();
 
         for file in files {
-            let Ok(content) = self.read_document_text(&file).await else {
+            let Some(content) = self.read_document(&file, true).await? else {
                 continue;
             };
 
@@ -485,66 +634,6 @@ impl Backend {
     }
 }
 
-fn parse_version_triplet(input: &str) -> Option<(u64, u64, u64)> {
-    let s = input.trim().strip_prefix('v').unwrap_or(input.trim());
-    let mut it = s.split('.');
-    let major: u64 = it.next()?.parse().ok()?;
-    let minor: u64 = it.next()?.parse().ok()?;
-    let patch: u64 = it.next()?.parse().ok()?;
-    Some((major, minor, patch))
-}
-
-fn is_newer_version(latest: &str, current: &str) -> bool {
-    match (
-        parse_version_triplet(latest),
-        parse_version_triplet(current),
-    ) {
-        (Some(l), Some(c)) => l > c,
-        _ => false,
-    }
-}
-
-fn fetch_latest_release_version_blocking() -> Option<String> {
-    let url = "https://api.github.com/repos/persevie/grimoire-css/releases/latest";
-
-    // GitHub API requires a User-Agent.
-    let resp = ureq::get(url)
-        .set("User-Agent", "grimoire-css-lsp")
-        .call()
-        .ok()?;
-
-    if resp.status() != 200 {
-        return None;
-    }
-
-    let text = resp.into_string().ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let tag = json.get("tag_name")?.as_str()?.trim();
-    Some(tag.strip_prefix('v').unwrap_or(tag).to_string())
-}
-
-fn spawn_update_check(client: Client) {
-    tokio::spawn(async move {
-        let current = env!("CARGO_PKG_VERSION").to_string();
-
-        let latest: Option<String> =
-            (tokio::task::spawn_blocking(fetch_latest_release_version_blocking).await)
-                .unwrap_or_default();
-
-        let Some(latest) = latest else {
-            return;
-        };
-
-        if !is_newer_version(&latest, &current) {
-            return;
-        }
-
-        let msg = format!("A newer Grimoire CSS is available: v{latest} (you have v{current})");
-        let _ = client.show_message(MessageType::INFO, msg.clone()).await;
-        let _ = client.log_message(MessageType::INFO, msg).await;
-    });
-}
-
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> JsonRpcResult<InitializeResult> {
@@ -561,7 +650,7 @@ impl LanguageServer for Backend {
             .or_else(|| std::env::current_dir().ok());
 
         if let Some(root) = root {
-            self.set_root_dir(root).await;
+            self.set_root_dir(root).await?;
         }
 
         let commands = lsp_execute_commands();
@@ -581,6 +670,9 @@ impl LanguageServer for Backend {
                     commands,
                     ..Default::default()
                 }),
+                experimental: Some(serde_json::json!({
+                    "grimoireCss": {"parserApiVersion": 2}
+                })),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
@@ -602,9 +694,6 @@ impl LanguageServer for Backend {
             .await;
 
         let _ = self.client.log_message(MessageType::INFO, banner).await;
-
-        // Silent update check: only notifies if a newer version exists.
-        spawn_update_check(self.client.clone());
 
         // Register watched-file notifications so cache invalidation works even when files change
         // outside of currently opened editors.
@@ -651,6 +740,9 @@ impl LanguageServer for Backend {
     }
 
     async fn shutdown(&self) -> JsonRpcResult<()> {
+        if let Ok(workspace) = self.workspace().await {
+            workspace.close().map_err(to_analysis_error)?;
+        }
         Ok(())
     }
 
@@ -659,8 +751,13 @@ impl LanguageServer for Backend {
             return;
         };
 
-        self.update_open_document(path, params.text_document.text)
-            .await;
+        self.update_open_document(
+            path,
+            i64::from(params.text_document.version),
+            params.text_document.text,
+            true,
+        )
+        .await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -669,17 +766,28 @@ impl LanguageServer for Backend {
         };
 
         // We're declaring FULL sync, so the last change should contain the full document text.
-        let Some(last) = params.content_changes.last() else {
+        let Some(last) = params.content_changes.into_iter().last() else {
             return;
         };
 
-        self.update_open_document(path, last.text.clone()).await;
+        self.update_open_document(
+            path,
+            i64::from(params.text_document.version),
+            last.text,
+            false,
+        )
+        .await;
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         // Saving means disk content changed; cached analysis should be invalidated.
-        if let Some(_path) = Self::uri_to_path(&params.text_document.uri) {
-            self.invalidate_cache().await;
+        if let Some(path) = Self::uri_to_path(&params.text_document.uri)
+            && let Ok(workspace) = self.workspace().await
+            && let Err(error) = workspace.invalidate(&[path])
+        {
+            self.client
+                .log_message(MessageType::ERROR, error.to_string())
+                .await;
         }
     }
 
@@ -691,132 +799,176 @@ impl LanguageServer for Backend {
         self.remove_open_document(&path).await;
     }
 
-    async fn did_change_watched_files(&self, _: DidChangeWatchedFilesParams) {
-        self.invalidate_cache().await;
+    async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        let paths = params
+            .changes
+            .iter()
+            .filter_map(|change| Self::uri_to_path(&change.uri))
+            .collect::<Vec<_>>();
+        if let Ok(workspace) = self.workspace().await
+            && let Err(error) = workspace.invalidate(&paths)
+        {
+            self.client
+                .log_message(MessageType::ERROR, error.to_string())
+                .await;
+        }
     }
 
     async fn goto_definition(
         &self,
         params: GotoDefinitionParams,
     ) -> JsonRpcResult<Option<GotoDefinitionResponse>> {
-        let uri = params.text_document_position_params.text_document.uri;
-        let position = params.text_document_position_params.position;
+        let fence = self.workspace().await?;
+        let epoch = fence.generation().map_err(to_analysis_error)?;
+        let result = async {
+            let uri = params.text_document_position_params.text_document.uri;
+            let position = params.text_document_position_params.position;
 
-        let Some(file_path) = Self::uri_to_path(&uri) else {
-            return Ok(None);
-        };
+            let Some(file_path) = Self::uri_to_path(&uri) else {
+                return Ok(None);
+            };
 
-        let Some(entity) = self.resolve_entity_at(&file_path, position).await? else {
-            return Ok(None);
-        };
+            let Some(entity) = self.resolve_entity_at(&file_path, position).await? else {
+                return Ok(None);
+            };
 
-        let loc = match entity {
-            EntityAtCursor::Scroll(name) => self.find_scroll_definition(&name).await?,
-            EntityAtCursor::GrimoireVariable(name) => {
-                self.find_grimoire_variable_definition(&name).await?
-            }
-        };
+            let loc = match entity {
+                EntityAtCursor::Scroll(name) => self.find_scroll_definition(&name).await?,
+                EntityAtCursor::GrimoireVariable(name) => {
+                    self.find_grimoire_variable_definition(&name).await?
+                }
+            };
 
-        Ok(loc.map(GotoDefinitionResponse::Scalar))
+            Ok(loc.map(GotoDefinitionResponse::Scalar))
+        }
+        .await;
+        if fence.generation().map_err(to_analysis_error)? != epoch {
+            return Err(to_analysis_error(crate::GrimoireCssError::Cancelled));
+        }
+        result
     }
 
     async fn references(&self, params: ReferenceParams) -> JsonRpcResult<Option<Vec<Location>>> {
-        let uri = params.text_document_position.text_document.uri;
-        let position = params.text_document_position.position;
+        let fence = self.workspace().await?;
+        let epoch = fence.generation().map_err(to_analysis_error)?;
+        let result = async {
+            let uri = params.text_document_position.text_document.uri;
+            let position = params.text_document_position.position;
 
-        let Some(file_path) = Self::uri_to_path(&uri) else {
-            return Ok(None);
-        };
+            let Some(file_path) = Self::uri_to_path(&uri) else {
+                return Ok(None);
+            };
 
-        let Some(entity) = self.resolve_entity_at(&file_path, position).await? else {
-            return Ok(None);
-        };
+            let Some(entity) = self.resolve_entity_at(&file_path, position).await? else {
+                return Ok(None);
+            };
 
-        let root = self
-            .root_dir()
-            .await
-            .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
+            let root = self
+                .root_dir()
+                .await
+                .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
 
-        let mut locations = Vec::new();
+            let mut locations = Vec::new();
 
-        match entity {
-            EntityAtCursor::Scroll(scroll_name) => {
-                let refs = self.cached_refs_scroll(&root, &scroll_name).await?;
-                for r in refs {
-                    if let Some(loc) = occurrence_to_location(&root, &r.occurrence) {
-                        locations.push(loc);
-                    }
+            match entity {
+                EntityAtCursor::Scroll(scroll_name) => {
+                    let refs = self.cached_refs_scroll(&root, &scroll_name).await?;
+                    locations.extend(
+                        self.locations(refs.into_iter().map(|r| r.occurrence).collect())
+                            .await?
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+                EntityAtCursor::GrimoireVariable(var_name) => {
+                    let refs = self.cached_refs_grimoire_variable(&root, &var_name).await?;
+                    locations.extend(
+                        self.locations(refs.into_iter().map(|r| r.occurrence).collect())
+                            .await?
+                            .into_iter()
+                            .flatten(),
+                    );
                 }
             }
-            EntityAtCursor::GrimoireVariable(var_name) => {
-                let refs = self.cached_refs_grimoire_variable(&root, &var_name).await?;
-                for r in refs {
-                    if let Some(loc) = occurrence_to_location(&root, &r.occurrence) {
-                        locations.push(loc);
-                    }
-                }
-            }
+
+            Ok(Some(locations))
         }
-
-        Ok(Some(locations))
+        .await;
+        if fence.generation().map_err(to_analysis_error)? != epoch {
+            return Err(to_analysis_error(crate::GrimoireCssError::Cancelled));
+        }
+        result
     }
 
     async fn hover(&self, params: HoverParams) -> JsonRpcResult<Option<Hover>> {
-        let uri = params.text_document_position_params.text_document.uri;
-        let position = params.text_document_position_params.position;
+        let fence = self.workspace().await?;
+        let epoch = fence.generation().map_err(to_analysis_error)?;
+        let result = async {
+            let uri = params.text_document_position_params.text_document.uri;
+            let position = params.text_document_position_params.position;
 
-        let Some(file_path) = Self::uri_to_path(&uri) else {
-            return Ok(None);
-        };
+            let Some(file_path) = Self::uri_to_path(&uri) else {
+                return Ok(None);
+            };
 
-        let Some((token, (start, len), content, offset)) =
-            self.token_at_position(&file_path, position).await?
-        else {
-            return Ok(None);
-        };
+            let Some(found) = self.token_at_position(&file_path, position).await? else {
+                return Ok(None);
+            };
+            let token = &found.token;
+            let (start, len) = found.span;
+            let root = self
+                .root_dir()
+                .await
+                .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
 
-        let root = self
-            .root_dir()
-            .await
-            .ok_or_else(|| JsonRpcError::invalid_params("Missing workspace root"))?;
+            let cfg = self.cursor_config(&found).await?;
 
-        let cfg = self.load_config().await?;
+            // Most specific: `$var`
+            if let Some(var) = found.variable() {
+                let md = format_grimoire_var_hover_markdown(&cfg, &var);
+                if md.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: md,
+                    }),
+                    range: Some(found.range),
+                }));
+            }
 
-        // Most specific: `$var`
-        if let Some(var) = extract_dollar_identifier_at(&content, offset) {
-            let md = format_grimoire_var_hover_markdown(&cfg, &var);
+            let Ok(Some(spell)) = Spell::new_with_names(
+                token,
+                &cfg.shared_spells,
+                &cfg.scrolls,
+                &cfg.names,
+                (start, len),
+                None,
+            ) else {
+                return Ok(None);
+            };
+
+            let md = self
+                .format_spell_or_scroll_hover_markdown(&root, &cfg, token, &spell)
+                .await;
             if md.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some(Hover {
+
+            Ok(Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {
                     kind: MarkupKind::Markdown,
                     value: md,
                 }),
-                range: None,
-            }));
+                range: Some(found.range),
+            }))
         }
-
-        let Ok(Some(spell)) =
-            Spell::new(&token, &cfg.shared_spells, &cfg.scrolls, (start, len), None)
-        else {
-            return Ok(None);
-        };
-
-        let md = self
-            .format_spell_or_scroll_hover_markdown(&root, &cfg, &token, &spell)
-            .await;
-        if md.is_empty() {
-            return Ok(None);
+        .await;
+        if fence.generation().map_err(to_analysis_error)? != epoch {
+            return Err(to_analysis_error(crate::GrimoireCssError::Cancelled));
         }
-
-        Ok(Some(Hover {
-            contents: HoverContents::Markup(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: md,
-            }),
-            range: None,
-        }))
+        result
     }
 
     async fn code_action(
@@ -833,6 +985,10 @@ impl LanguageServer for Backend {
         &self,
         params: ExecuteCommandParams,
     ) -> JsonRpcResult<Option<serde_json::Value>> {
+        let fence = self.workspace().await?;
+        let epoch = fence.generation().map_err(to_analysis_error)?;
+
+        let result=async {
         let root = self
             .root_dir()
             .await
@@ -842,7 +998,7 @@ impl LanguageServer for Backend {
 
         match params.command.as_str() {
             "grimoirecss.explorerIndex" => {
-                let cfg = Analyzer::load_config(&root).map_err(to_jsonrpc)?;
+                let cfg = self.load_config().await?;
 
                 let mut scrolls: Vec<String> = cfg
                     .scrolls
@@ -922,12 +1078,23 @@ impl LanguageServer for Backend {
                     (ak, an).cmp(&(bk, bn))
                 });
 
-                return Ok(Some(serde_json::json!({
+                Ok(Some(serde_json::json!({
                     "scrolls": scrolls,
                     "variables": vars,
                     "functions": functions,
                     "animations": animations,
-                })));
+                })))
+            }
+            "grimoirecss.tokenAt" => {
+                let obj=args.first().and_then(|arg|arg.as_object()).ok_or_else(||JsonRpcError::invalid_params("tokenAt expects {uri, position, version}"))?;
+                let uri:Url=serde_json::from_value(obj.get("uri").cloned().unwrap_or_default()).map_err(to_jsonrpc)?;
+                let position:Position=serde_json::from_value(obj.get("position").cloned().unwrap_or_default()).map_err(to_jsonrpc)?;
+                let version=obj.get("version").and_then(|v|v.as_i64()).ok_or_else(||JsonRpcError::invalid_params("tokenAt version must be an integer"))?;
+                let path=Self::uri_to_path(&uri).ok_or_else(||JsonRpcError::invalid_params("tokenAt expects a file URI"))?;
+                let workspace=self.workspace().await?;
+                if workspace.document_version(&path).map_err(to_analysis_error)?!=Some(version){return Err(to_analysis_error(crate::GrimoireCssError::Cancelled))}
+                let Some(found)=self.token_at_position(&path,position).await? else{return Ok(None)};
+                Ok(Some(serde_json::json!({"token":found.token,"range":found.range,"version":version})))
             }
             "grimoirecss.documentSpells" => {
                 // Args: { uri: string }
@@ -953,43 +1120,18 @@ impl LanguageServer for Backend {
                     ));
                 };
 
-                let content = self
-                    .read_document_text(&file_path)
-                    .await
-                    .map_err(to_jsonrpc)?;
-                let cfg = self.load_config().await?;
-
-                let parser = crate::core::parser::parser_base::Parser::new();
-                let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-                // Keep duplicates: editor highlighting needs *all* occurrences.
-                parser
-                    .collect_candidates_all(&content, &mut candidates)
-                    .map_err(to_jsonrpc)?;
-
-                let mut ranges: Vec<Range> = Vec::new();
-
-                for (token, (start, len)) in candidates {
-                    let parsed =
-                        Spell::new(&token, &cfg.shared_spells, &cfg.scrolls, (start, len), None);
-
-                    let Ok(Some(_spell)) = parsed else {
-                        continue;
-                    };
-
-                    let Some(start_pos) = offset_to_position_utf16(&content, start) else {
-                        continue;
-                    };
-                    let Some(end_pos) = offset_to_position_utf16(&content, start + len) else {
-                        continue;
-                    };
-
-                    ranges.push(Range {
-                        start: start_pos,
-                        end: end_pos,
-                    });
-                }
-
-                return Ok(Some(serde_json::json!(ranges)));
+                let workspace=self.workspace().await?;
+                let path=workspace.document_path(&file_path).map_err(to_analysis_error)?;
+                let ranges=self.query(move|snapshot,_|{
+                    let mut ranges=Vec::new();let cfg=snapshot.config();
+                    if let Some(view)=snapshot.document(&path)? {
+                        for item in view.occurrences() {
+                            if let Ok(Some(_))=Spell::new_with_names(item.token,&cfg.shared_spells,&cfg.scrolls, &cfg.names,item.byte_span,None){ranges.push(indexed_range(item.range));}
+                        }
+                    }
+                    Ok(ranges)
+                }).await?;
+                Ok(Some(serde_json::json!(ranges)))
             }
             "grimoirecss.entityDetails" => {
                 // Args: { kind: "scroll"|"var"|"function"|"animation", name: string }
@@ -1007,33 +1149,17 @@ impl LanguageServer for Backend {
                     ));
                 }
 
-                let summary = Analyzer::config_summary(&root).map_err(to_jsonrpc)?;
                 let cfg = self.load_config().await?;
-                let mut project_inputs: Vec<PathBuf> = Vec::new();
-                for p in &summary.projects {
-                    for input in &p.input_paths {
-                        let resolved = if Path::new(input).is_absolute() {
-                            PathBuf::from(input)
-                        } else {
-                            root.join(input)
-                        };
-                        project_inputs.push(resolved);
-                    }
-                }
-
+                let project_files=self.query(|snapshot,_|Ok(snapshot.project_sources().map(|(path,_)|path.to_owned()).collect::<std::collections::HashSet<_>>())).await?;
                 let config_dir = root.join("grimoire").join("config");
-
-                let is_under_any_input = |file: &Path| -> bool {
-                    project_inputs
-                        .iter()
-                        .any(|p| file == p || file.starts_with(p))
-                };
+                let is_under_any_input=|file:&Path|std::fs::canonicalize(file).ok().is_some_and(|path|project_files.contains(&path));
 
                 let mut project_locs: Vec<Location> = Vec::new();
                 let mut config_locs: Vec<Location> = Vec::new();
                 let mut definitions: Vec<Location> = Vec::new();
 
                 let mut css: Option<String> = None;
+                let mut captured_css: Option<std::sync::Arc<crate::config::SourceText>> = None;
                 let mut value: Option<String> = None;
                 let mut usage: Option<String> = None;
                 let mut example: Option<String> = None;
@@ -1050,11 +1176,11 @@ impl LanguageServer for Backend {
                         // References (raw) -> Locations, split into project vs config.
                         let refs = self
                             .cached_refs_scroll(&root, name)
-                            .await
-                            .unwrap_or_default();
-                        for r in refs {
-                            let file_path = root.join(&r.occurrence.file);
-                            let loc = occurrence_to_location(&root, &r.occurrence);
+                            .await?;
+                        let occurrences=refs.into_iter().map(|r|r.occurrence).collect::<Vec<_>>();
+                        let resolved=self.locations(occurrences.clone()).await?;
+                        for (occurrence,loc) in occurrences.into_iter().zip(resolved) {
+                            let file_path = root.join(&occurrence.file);
                             let Some(loc) = loc else { continue };
 
                             if file_path.starts_with(&config_dir) {
@@ -1064,9 +1190,8 @@ impl LanguageServer for Backend {
                             }
                         }
 
-                        css = Analyzer::explain_class_token(&root, name)
-                            .ok()
-                            .map(|r| r.css);
+                        let name=name.to_owned();
+                        css = self.model(move|root,_|Analyzer::explain_class_token(root,&name)).await.ok().map(|r|r.css);
                     }
                     "var" => {
                         let name = raw_name.trim_start_matches('$');
@@ -1075,8 +1200,7 @@ impl LanguageServer for Backend {
 
                         let vars = self
                             .cached_list_grimoire_variables(&root)
-                            .await
-                            .unwrap_or_default();
+                            .await?;
                         value = vars
                             .iter()
                             .find(|v| v.name == name)
@@ -1084,11 +1208,11 @@ impl LanguageServer for Backend {
 
                         let refs = self
                             .cached_refs_grimoire_variable(&root, name)
-                            .await
-                            .unwrap_or_default();
-                        for r in refs {
-                            let file_path = root.join(&r.occurrence.file);
-                            let loc = occurrence_to_location(&root, &r.occurrence);
+                            .await?;
+                        let occurrences=refs.into_iter().map(|r|r.occurrence).collect::<Vec<_>>();
+                        let resolved=self.locations(occurrences.clone()).await?;
+                        for (occurrence,loc) in occurrences.into_iter().zip(resolved) {
+                            let file_path = root.join(&occurrence.file);
                             let Some(loc) = loc else { continue };
 
                             if file_path.starts_with(&config_dir) {
@@ -1105,8 +1229,7 @@ impl LanguageServer for Backend {
                         match name {
                             "mrs" => {
                                 usage = Some("mrs(min_max_[min_vw_max_vw])".to_string());
-                                example =
-                                    Some("g!font-size=mrs(14px_16px_380px_800px);".to_string());
+                                example = Some("font-size:mrs(14px_16px_380px_800px)".to_string());
                                 group = Some("fluid".to_string());
                             }
                             "mfs" => {
@@ -1127,89 +1250,7 @@ impl LanguageServer for Backend {
                         // References: find occurrences in project files and in scroll config spell strings.
                         // We treat the whole token as the reference location.
                         let needle = format!("{name}(");
-                        let parser = crate::core::parser::parser_base::Parser::new();
-
-                        let mut files = std::collections::HashSet::<PathBuf>::new();
-                        for input in &project_inputs {
-                            if input.exists() && input.is_dir() {
-                                let mut pat = input.to_string_lossy().to_string();
-                                if !pat.ends_with('/') {
-                                    pat.push('/');
-                                }
-                                pat.push_str("**/*");
-                                if let Ok(entries) = glob::glob(&pat) {
-                                    for p in entries.flatten() {
-                                        if p.is_file() {
-                                            files.insert(p);
-                                        }
-                                    }
-                                }
-                            } else {
-                                let pat = input.to_string_lossy().to_string();
-                                if let Ok(entries) = glob::glob(&pat) {
-                                    for p in entries.flatten() {
-                                        if p.is_file() {
-                                            files.insert(p);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-                        file_list.sort();
-
-                        for file_path in &file_list {
-                            let Ok(content) = std::fs::read_to_string(file_path) else {
-                                continue;
-                            };
-
-                            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-                            if parser
-                                .collect_candidates_all(&content, &mut candidates)
-                                .is_err()
-                            {
-                                continue;
-                            }
-
-                            for (token, (start, len)) in candidates {
-                                let parsed = Spell::new(
-                                    &token,
-                                    &cfg.shared_spells,
-                                    &cfg.scrolls,
-                                    (start, len),
-                                    None,
-                                );
-
-                                let Ok(Some(spell)) = parsed else {
-                                    continue;
-                                };
-
-                                let expanded: Vec<&str> =
-                                    if let Some(scroll_spells) = &spell.scroll_spells {
-                                        scroll_spells.iter().map(|s| s.raw_spell.as_str()).collect()
-                                    } else {
-                                        vec![spell.raw_spell.as_str()]
-                                    };
-
-                                if !expanded.iter().any(|s| s.contains(&needle)) {
-                                    continue;
-                                }
-
-                                let rel = file_path.strip_prefix(&root).unwrap_or(file_path);
-                                let occ = crate::analyzer::TokenOccurrence {
-                                    token,
-                                    file: rel.to_string_lossy().to_string(),
-                                    byte_offset: start,
-                                    byte_len: len,
-                                    line: 1,
-                                    column: 1,
-                                };
-                                if let Some(loc) = occurrence_to_location(&root, &occ) {
-                                    project_locs.push(loc);
-                                }
-                            }
-                        }
+                        project_locs.extend(self.project_matching_locations(vec![needle.clone()]).await?);
 
                         // Config JSON spell strings.
                         let mut cfg_files: Vec<PathBuf> = Vec::new();
@@ -1237,9 +1278,7 @@ impl LanguageServer for Backend {
                         cfg_files.dedup();
 
                         for file_path in cfg_files {
-                            let Ok(content) = std::fs::read_to_string(&file_path) else {
-                                continue;
-                            };
+                            let Some(content)=self.read_document(&file_path,true).await? else {continue;};
                             let json: serde_json::Value = match serde_json::from_str(&content) {
                                 Ok(v) => v,
                                 Err(_) => continue,
@@ -1285,7 +1324,7 @@ impl LanguageServer for Backend {
                                     line: 1,
                                     column: 1,
                                 };
-                                if let Some(loc) = occurrence_to_location(&root, &occ) {
+                                if let Some(loc) = location_in_text(&root, &occ, &content) {
                                     out.push(loc);
                                 }
                                 Ok(())
@@ -1321,10 +1360,12 @@ impl LanguageServer for Backend {
                         group = Some("animation".to_string());
 
                         // Usage shown in Details UI.
-                        usage = Some(format!("anim-dur=1s anim-i-c=infinite anim-n={name}"));
+                        usage = Some(format!(
+                            "animation-duration:1s animation-iteration-count:infinite animation-name:{name}"
+                        ));
 
-                        let needle_a = format!("anim-n={name}");
-                        let needle_b = format!("g-anim={name}");
+                        let needle_a = format!("animation-name:{name}");
+                        let needle_b = format!("g-anim:{name}");
 
                         // Built-in first
                         if let Some(anim_css) = crate::core::get_builtin_animation_css(name) {
@@ -1334,7 +1375,7 @@ impl LanguageServer for Backend {
                             // Custom from config
                             if let Some(anim_css) = cfg.custom_animations.get(name) {
                                 animation_kind = Some("custom".to_string());
-                                css = Some(anim_css.clone());
+                                captured_css = Some(anim_css.clone());
                                 source_path = Some(
                                     root.join("grimoire")
                                         .join("animations")
@@ -1367,92 +1408,7 @@ impl LanguageServer for Backend {
                         }
 
                         // References in project + config spell strings.
-                        let parser = crate::core::parser::parser_base::Parser::new();
-
-                        let mut files = std::collections::HashSet::<PathBuf>::new();
-                        for input in &project_inputs {
-                            if input.exists() && input.is_dir() {
-                                let mut pat = input.to_string_lossy().to_string();
-                                if !pat.ends_with('/') {
-                                    pat.push('/');
-                                }
-                                pat.push_str("**/*");
-                                if let Ok(entries) = glob::glob(&pat) {
-                                    for p in entries.flatten() {
-                                        if p.is_file() {
-                                            files.insert(p);
-                                        }
-                                    }
-                                }
-                            } else {
-                                let pat = input.to_string_lossy().to_string();
-                                if let Ok(entries) = glob::glob(&pat) {
-                                    for p in entries.flatten() {
-                                        if p.is_file() {
-                                            files.insert(p);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-                        file_list.sort();
-
-                        for file_path in &file_list {
-                            let Ok(content) = std::fs::read_to_string(file_path) else {
-                                continue;
-                            };
-
-                            let mut candidates: Vec<(String, (usize, usize))> = Vec::new();
-                            if parser
-                                .collect_candidates_all(&content, &mut candidates)
-                                .is_err()
-                            {
-                                continue;
-                            }
-
-                            for (token, (start, len)) in candidates {
-                                let parsed = Spell::new(
-                                    &token,
-                                    &cfg.shared_spells,
-                                    &cfg.scrolls,
-                                    (start, len),
-                                    None,
-                                );
-
-                                let Ok(Some(spell)) = parsed else {
-                                    continue;
-                                };
-
-                                let expanded: Vec<&str> =
-                                    if let Some(scroll_spells) = &spell.scroll_spells {
-                                        scroll_spells.iter().map(|s| s.raw_spell.as_str()).collect()
-                                    } else {
-                                        vec![spell.raw_spell.as_str()]
-                                    };
-
-                                if !expanded
-                                    .iter()
-                                    .any(|s| s.contains(&needle_a) || s.contains(&needle_b))
-                                {
-                                    continue;
-                                }
-
-                                let rel = file_path.strip_prefix(&root).unwrap_or(file_path);
-                                let occ = crate::analyzer::TokenOccurrence {
-                                    token,
-                                    file: rel.to_string_lossy().to_string(),
-                                    byte_offset: start,
-                                    byte_len: len,
-                                    line: 1,
-                                    column: 1,
-                                };
-                                if let Some(loc) = occurrence_to_location(&root, &occ) {
-                                    project_locs.push(loc);
-                                }
-                            }
-                        }
+                        project_locs.extend(self.project_matching_locations(vec![needle_a.clone(),needle_b.clone()]).await?);
 
                         let mut cfg_files: Vec<PathBuf> = Vec::new();
                         let main = root
@@ -1479,9 +1435,7 @@ impl LanguageServer for Backend {
                         cfg_files.dedup();
 
                         for file_path in cfg_files {
-                            let Ok(content) = std::fs::read_to_string(&file_path) else {
-                                continue;
-                            };
+                            let Some(content)=self.read_document(&file_path,true).await? else {continue;};
                             let json: serde_json::Value = match serde_json::from_str(&content) {
                                 Ok(v) => v,
                                 Err(_) => continue,
@@ -1527,7 +1481,7 @@ impl LanguageServer for Backend {
                                     line: 1,
                                     column: 1,
                                 };
-                                if let Some(loc) = occurrence_to_location(&root, &occ) {
+                                if let Some(loc) = location_in_text(&root, &occ, &content) {
                                     out.push(loc);
                                 }
                                 Ok(())
@@ -1582,7 +1536,7 @@ impl LanguageServer for Backend {
                         "config": config_locs.len(),
                         "total": project_locs.len() + config_locs.len(),
                     },
-                    "css": css,
+                    "css": css.as_deref().or_else(|| captured_css.as_ref().map(|text| text.as_str())),
                     "value": value,
                     "usage": usage,
                     "example": example,
@@ -1637,7 +1591,9 @@ impl LanguageServer for Backend {
                     ));
                 }
 
-                let res = Analyzer::explain_class_token(&root, token).map_err(to_jsonrpc)?;
+                let token=token.to_owned();
+                let res = self.model(move|root,_|Analyzer::explain_class_token(root,&token)).await?;
+                let token = &res.class_token;
 
                 let expanded = if res.expanded_spells.is_empty() {
                     "(none)".to_string()
@@ -1680,73 +1636,10 @@ impl LanguageServer for Backend {
                     ));
                 }
 
-                let cfg = Analyzer::load_config(&root).map_err(to_jsonrpc)?;
-                let mut results: Vec<serde_json::Value> = Vec::new();
-
-                let is_dollar = query.starts_with('$');
-                let var_name = query.trim_start_matches('$');
-
-                let known_var = cfg
-                    .variables
-                    .as_ref()
-                    .is_some_and(|vars| vars.iter().any(|(k, _)| k == var_name));
-                let known_scroll = cfg.scrolls.as_ref().is_some_and(|m| m.contains_key(query));
-
-                if is_dollar || known_var {
-                    let refs = self
-                        .cached_refs_grimoire_variable(&root, var_name)
-                        .await
-                        .unwrap_or_default();
-                    if !refs.is_empty() {
-                        results.push(serde_json::json!({
-                            "kind": "var",
-                            "name": var_name,
-                            "refs": refs
-                        }));
-                    }
-                }
-
-                if !is_dollar && known_scroll {
-                    let refs = self
-                        .cached_refs_scroll(&root, query)
-                        .await
-                        .unwrap_or_default();
-                    if !refs.is_empty() {
-                        results.push(serde_json::json!({
-                            "kind": "scroll",
-                            "name": query,
-                            "refs": refs
-                        }));
-                    }
-                }
-
-                if results.is_empty() && !is_dollar {
-                    let refs = self
-                        .cached_refs_spell(&root, query)
-                        .await
-                        .unwrap_or_default();
-                    if !refs.is_empty() {
-                        results.push(serde_json::json!({
-                            "kind": "spell",
-                            "name": query,
-                            "refs": refs
-                        }));
-                    }
-                }
-
-                if !silent {
-                    let _ = self
-                        .client
-                        .log_message(
-                            MessageType::INFO,
-                            format!("Refs for '{query}': {} result kind(s)", results.len()),
-                        )
-                        .await;
-                }
-
-                Ok(Some(
-                    serde_json::json!({"query": query, "results": results}),
-                ))
+                let target=query.to_owned();
+                let result=self.query(move|snapshot,_|Analyzer::refs_snapshot(snapshot,&target)).await?;
+                if !silent {let _=self.client.log_message(MessageType::INFO,format!("Refs for '{query}' computed")).await;}
+                Ok(Some(result))
             }
 
             "grimoirecss.stats" => {
@@ -1793,123 +1686,9 @@ impl LanguageServer for Backend {
                     }
                 }
 
-                let cfg = Analyzer::load_config(&root).map_err(to_jsonrpc)?;
-                let idx = Analyzer::index(&root, top).map_err(to_jsonrpc)?;
-
-                let compute_spells = group.is_empty() || group == "spells";
-                let compute_scrolls = group.is_empty() || group == "scrolls";
-                let compute_vars = group.is_empty() || group == "vars";
-
-                let mut out = serde_json::Map::new();
-                out.insert("top".to_string(), serde_json::json!(top));
-
-                if let Some(tok) = token {
-                    let raw_var = tok.trim_start_matches('$');
-                    let known_var = cfg
-                        .variables
-                        .as_ref()
-                        .is_some_and(|vars| vars.iter().any(|(k, _)| k == raw_var));
-
-                    if tok.starts_with('$') || known_var {
-                        let refs = self
-                            .cached_refs_grimoire_variable(&root, raw_var)
-                            .await
-                            .unwrap_or_default();
-                        out.insert(
-                            "token".to_string(),
-                            serde_json::json!({"kind": "var", "name": raw_var, "count": refs.len()}),
-                        );
-                        return Ok(Some(serde_json::Value::Object(out)));
-                    }
-
-                    let known_scroll = cfg.scrolls.as_ref().is_some_and(|m| m.contains_key(&tok));
-                    if known_scroll {
-                        let count = idx
-                            .scroll_references
-                            .iter()
-                            .filter(|r| r.scroll == tok)
-                            .count();
-                        out.insert(
-                            "token".to_string(),
-                            serde_json::json!({"kind": "scroll", "name": tok, "count": count}),
-                        );
-                        return Ok(Some(serde_json::Value::Object(out)));
-                    }
-
-                    let count = Analyzer::spell_count(&root, &tok).map_err(to_jsonrpc)?;
-                    if count > 0 {
-                        out.insert(
-                            "token".to_string(),
-                            serde_json::json!({"kind": "spell", "name": tok, "count": count}),
-                        );
-                        return Ok(Some(serde_json::Value::Object(out)));
-                    }
-
-                    out.insert(
-                        "token".to_string(),
-                        serde_json::json!({
-                            "error": "Unknown token",
-                            "hint": "Provide a scroll name, $var name, or a spell"
-                        }),
-                    );
-                    return Ok(Some(serde_json::Value::Object(out)));
-                }
-
-                if compute_spells {
-                    out.insert(
-                        "spells".to_string(),
-                        serde_json::json!(idx.top_expanded_spells),
-                    );
-                }
-
-                if compute_scrolls {
-                    let mut counts: std::collections::HashMap<String, u64> =
-                        std::collections::HashMap::new();
-                    for r in &idx.scroll_references {
-                        *counts.entry(r.scroll.clone()).or_insert(0) += 1;
-                    }
-                    let mut items: Vec<crate::analyzer::SpellFrequency> = counts
-                        .into_iter()
-                        .map(|(spell, count)| crate::analyzer::SpellFrequency { spell, count })
-                        .collect();
-                    items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.spell.cmp(&b.spell)));
-                    items.truncate(top);
-                    out.insert("scrolls".to_string(), serde_json::json!(items));
-                }
-
-                if compute_vars {
-                    let mut vars: Vec<String> = cfg
-                        .variables
-                        .as_ref()
-                        .map(|pairs| pairs.iter().map(|(k, _)| k.clone()).collect())
-                        .unwrap_or_default();
-                    vars.sort();
-                    vars.dedup();
-
-                    let mut items: Vec<crate::analyzer::SpellFrequency> = Vec::new();
-                    for v in vars {
-                        let refs = self
-                            .cached_refs_grimoire_variable(&root, &v)
-                            .await
-                            .unwrap_or_default();
-                        items.push(crate::analyzer::SpellFrequency {
-                            spell: v,
-                            count: refs.len() as u64,
-                        });
-                    }
-                    items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.spell.cmp(&b.spell)));
-                    items.truncate(top);
-                    out.insert("vars".to_string(), serde_json::json!(items));
-                }
-
-                if !silent {
-                    let _ = self
-                        .client
-                        .log_message(MessageType::INFO, "Stats computed".to_string())
-                        .await;
-                }
-
-                Ok(Some(serde_json::Value::Object(out)))
+                let result=self.query(move|snapshot,_|Analyzer::stats_snapshot(snapshot,if group.is_empty(){None}else{Some(&group)},token.as_deref(),top)).await?;
+                if !silent {let _=self.client.log_message(MessageType::INFO,"Stats computed".to_owned()).await;}
+                Ok(Some(result))
             }
 
             "grimoirecss.dryCandidates" => {
@@ -1926,7 +1705,7 @@ impl LanguageServer for Backend {
                 let silent = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
 
                 let res =
-                    Analyzer::dry_candidates(&root, min_support, min_items).map_err(to_jsonrpc)?;
+                    self.query(move|snapshot,cancel|Analyzer::dry_candidates_snapshot_cancellable(snapshot,min_support,min_items,cancel)).await?;
 
                 let mut msg = String::new();
                 msg.push_str(&format!(
@@ -2003,7 +1782,7 @@ impl LanguageServer for Backend {
                 candidate_tokens.sort();
                 candidate_tokens.dedup();
 
-                let summary = Analyzer::config_summary(&root).map_err(to_jsonrpc)?;
+                let summary = self.model(|root,_|Analyzer::config_summary(root)).await?;
 
                 // Load current config (before applying edits) so we can expand candidate tokens
                 // into actual property spells for the new scroll definition.
@@ -2019,7 +1798,7 @@ impl LanguageServer for Backend {
                 };
 
                 // Update config JSON: append scroll to main config.
-                let config_content = std::fs::read_to_string(&config_path).map_err(to_jsonrpc)?;
+                let config_content = self.read_document_text(&config_path).await?;
                 let mut json: serde_json::Value =
                     serde_json::from_str(&config_content).map_err(to_jsonrpc)?;
 
@@ -2091,112 +1870,30 @@ impl LanguageServer for Backend {
                     new_text: new_config,
                 });
 
-                // Replace occurrences in project files: for each regular class group that contains
-                // all candidate tokens, replace one token with the new scroll and delete the rest.
-                let parser = crate::core::parser::Parser::new();
-
-                // Collect all input files from config summary.
-                let mut project_inputs: Vec<PathBuf> = Vec::new();
-                for p in &summary.projects {
-                    for input in &p.input_paths {
-                        let resolved = if Path::new(input).is_absolute() {
-                            PathBuf::from(input)
-                        } else {
-                            root.join(input)
-                        };
-                        project_inputs.push(resolved);
-                    }
-                }
-
-                let mut files = std::collections::HashSet::<PathBuf>::new();
-                for input in &project_inputs {
-                    if input.exists() && input.is_dir() {
-                        let mut pat = input.to_string_lossy().to_string();
-                        if !pat.ends_with('/') {
-                            pat.push('/');
+                // Selection and ranges come from the same admitted core groups as DRY.
+                let selected=candidate_tokens.clone();
+                let selected_groups=self.query(move|snapshot,cancel|{
+                    let cfg=snapshot.config();let mut selected_files=Vec::new();
+                    for (path,view) in snapshot.project_sources(){
+                        cancel.control().check()?;
+                        let view=view.map_err(|message|crate::GrimoireCssError::InvalidInput(message.to_owned()))?;
+                        let mut groups=Vec::new();
+                        for group in view.groups(){
+                            let mut tokens=Vec::new();
+                            for item in group.tokens(){if Spell::new_with_names(item.token,&cfg.shared_spells,&cfg.scrolls, &cfg.names,item.byte_span,None)?.is_some(){tokens.push(item.token.to_owned());}}
+                            tokens.sort();tokens.dedup();
+                            if !tokens.is_empty() && selected.iter().all(|token|tokens.binary_search(token).is_ok()){groups.push((group.byte_span(),indexed_range(group.range())));}
                         }
-                        pat.push_str("**/*");
-                        if let Ok(entries) = glob::glob(&pat) {
-                            for p in entries.flatten() {
-                                if p.is_file() {
-                                    files.insert(p);
-                                }
-                            }
-                        }
-                    } else {
-                        let pat = input.to_string_lossy().to_string();
-                        if let Ok(entries) = glob::glob(&pat) {
-                            for p in entries.flatten() {
-                                if p.is_file() {
-                                    files.insert(p);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let mut file_list: Vec<PathBuf> = files.into_iter().collect();
-                file_list.sort();
-
-                // Helper subset check: both sorted.
-                let is_subset_sorted = |needles: &[String], haystack: &[String]| -> bool {
-                    let mut i = 0usize;
-                    let mut j = 0usize;
-                    while i < needles.len() && j < haystack.len() {
-                        match needles[i].cmp(&haystack[j]) {
-                            std::cmp::Ordering::Less => return false,
-                            std::cmp::Ordering::Greater => j += 1,
-                            std::cmp::Ordering::Equal => {
-                                i += 1;
-                                j += 1;
-                            }
-                        }
-                    }
-                    i == needles.len()
-                };
-
-                for file_path in &file_list {
-                    let Ok(content) = std::fs::read_to_string(file_path) else {
-                        continue;
-                    };
-
-                    let mut groups: Vec<crate::core::parser::RegularClassGroup> = Vec::new();
-                    if parser
-                        .collect_regular_class_groups(&content, &mut groups)
-                        .is_err()
-                    {
-                        continue;
-                    }
-
-                    let mut edits_for_file: Vec<TextEdit> = Vec::new();
-
-                    for g in groups {
-                        let mut spell_like: Vec<String> = Vec::new();
-                        for (t, span) in g.tokens {
-                            if t.is_empty() {
-                                continue;
-                            }
-                            let parsed =
-                                Spell::new(&t, &cfg.shared_spells, &cfg.scrolls, span, None);
-                            if let Ok(Some(_)) = parsed {
-                                spell_like.push(t);
-                            }
-                        }
-
-                        if spell_like.is_empty() {
-                            continue;
-                        }
-
-                        let mut norm: Vec<String> = spell_like;
-                        norm.sort();
-                        norm.dedup();
-
-                        if !is_subset_sorted(&candidate_tokens, &norm) {
-                            continue;
-                        }
-
+                        if !groups.is_empty(){selected_files.push((path.to_owned(),groups));}
+                    }Ok(selected_files)
+                }).await?;
+                let canonical_root = self.workspace().await?.root().to_owned();
+                for (file_path,groups) in selected_groups {
+                    let content=self.read_document_text(&file_path).await?;
+                    let display_path = file_path.strip_prefix(&canonical_root).map_or_else(|_| file_path.clone(), |relative| root.join(relative));
+                    let mut edits_for_file=Vec::new();
+                    for ((value_start,value_len),range) in groups {
                         // Rewrite the entire attribute value to avoid leaving extra whitespace.
-                        let (value_start, value_len) = g.value_span;
                         let value_end = value_start + value_len;
                         if value_end > content.len() {
                             continue;
@@ -2232,26 +1929,11 @@ impl LanguageServer for Backend {
                             continue;
                         }
 
-                        let new_value = rebuilt.join(" ");
-                        let Some(start_pos) = offset_to_position_utf16(&content, value_start)
-                        else {
-                            continue;
-                        };
-                        let Some(end_pos) = offset_to_position_utf16(&content, value_end) else {
-                            continue;
-                        };
-
-                        edits_for_file.push(TextEdit {
-                            range: Range {
-                                start: start_pos,
-                                end: end_pos,
-                            },
-                            new_text: new_value,
-                        });
+                        edits_for_file.push(TextEdit {range,new_text:rebuilt.join(" ")});
                     }
 
                     if !edits_for_file.is_empty()
-                        && let Ok(uri) = Url::from_file_path(file_path)
+                        && let Ok(uri) = Url::from_file_path(&display_path)
                     {
                         changes.entry(uri).or_default().extend(edits_for_file);
                     }
@@ -2267,7 +1949,7 @@ impl LanguageServer for Backend {
             }
             "grimoirecss.listScrolls" => {
                 let silent = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
-                let cfg = Analyzer::load_config(&root).map_err(to_jsonrpc)?;
+                let cfg = self.load_config().await?;
                 let mut items: Vec<serde_json::Value> = Vec::new();
 
                 if let Some(scrolls) = &cfg.scrolls {
@@ -2395,7 +2077,7 @@ impl LanguageServer for Backend {
                     .map(|v| v as usize)
                     .unwrap_or(50);
 
-                let res = Analyzer::index(&root, top).map_err(to_jsonrpc)?;
+                let res = self.query(move|snapshot,_|Analyzer::index_snapshot(snapshot,top)).await?;
 
                 let top_spells = res
                     .top_expanded_spells
@@ -2482,7 +2164,7 @@ impl LanguageServer for Backend {
             }
             "grimoirecss.configSummary" => {
                 let silent = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
-                let res = Analyzer::config_summary(&root).map_err(to_jsonrpc)?;
+                let res = self.model(|root,_|Analyzer::config_summary(root)).await?;
 
                 if !silent {
                     let _ = self
@@ -2507,14 +2189,21 @@ impl LanguageServer for Backend {
             }
             _ => Err(JsonRpcError::method_not_found()),
         }
+        }.await;
+        {
+            if fence.generation().map_err(to_analysis_error)? != epoch {
+                return Err(to_analysis_error(crate::GrimoireCssError::Cancelled));
+            }
+        }
+        result
     }
 }
 
 impl Backend {
     async fn format_spell_or_scroll_hover_markdown(
         &self,
-        root: &Path,
-        _cfg: &crate::config::ConfigFs,
+        _root: &Path,
+        cfg: &Arc<crate::config::ConfigFs>,
         token: &str,
         spell: &Spell,
     ) -> String {
@@ -2532,7 +2221,7 @@ impl Backend {
 
             let mut out = String::new();
 
-            if let Some(css) = self.try_explain_css_for_token(root, token).await {
+            if let Some(css) = self.try_explain_css_for_token(cfg, token).await {
                 out.push_str("```css\n");
                 out.push_str(&css);
                 if !css.ends_with('\n') {
@@ -2561,7 +2250,7 @@ impl Backend {
         if let Some(_expanded) = &spell.scroll_spells {
             let mut out = String::new();
 
-            if let Some(css) = self.try_explain_css_for_token(root, token).await {
+            if let Some(css) = self.try_explain_css_for_token(cfg, token).await {
                 out.push_str("```css\n");
                 out.push_str(&css);
                 if !css.ends_with('\n') {
@@ -2577,7 +2266,7 @@ impl Backend {
         let mut out = String::new();
 
         // If this token is a real class token, we can compile and show actual CSS.
-        if let Some(css) = self.try_explain_css_for_token(root, token).await {
+        if let Some(css) = self.try_explain_css_for_token(cfg, token).await {
             out.push_str("```css\n");
             out.push_str(&css);
             if !css.ends_with('\n') {
@@ -2599,9 +2288,17 @@ impl Backend {
         out
     }
 
-    async fn try_explain_css_for_token(&self, root: &Path, token: &str) -> Option<String> {
-        let explained = Analyzer::explain_class_token(root, token).ok()?;
-        Some(explained.css)
+    async fn try_explain_css_for_token(
+        &self,
+        config: &Arc<crate::config::ConfigFs>,
+        token: &str,
+    ) -> Option<String> {
+        let config = config.clone();
+        let token = token.to_owned();
+        self.model(move |_, _| Analyzer::explain_class_token_with_config(&config, &token))
+            .await
+            .ok()
+            .map(|result| result.css)
     }
 }
 
@@ -2630,88 +2327,6 @@ fn format_grimoire_var_hover_markdown(cfg: &crate::config::ConfigFs, name: &str)
 
     out.push_str(value);
     out
-}
-
-fn extract_token_at_byte_offset(
-    content: &str,
-    byte_offset: usize,
-) -> Option<(String, usize, usize)> {
-    if byte_offset >= content.len() {
-        return None;
-    }
-
-    let is_token_char = |ch: char| {
-        !(ch.is_whitespace()
-            || matches!(
-                ch,
-                '"' | '\''
-                    | '`'
-                    | '<'
-                    | '>'
-                    | '{'
-                    | '}'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | ','
-                    | ';'
-                    | '+'
-                    | '*'
-                    | '&'
-                    | '|'
-                    | '?'
-                    | '\n'
-                    | '\r'
-                    | '\t'
-            ))
-    };
-
-    // Find the char boundary for the given byte offset.
-    let mut start = byte_offset;
-    while start > 0 {
-        let prev = content[..start].chars().next_back()?;
-        let prev_len = prev.len_utf8();
-        let prev_start = start.saturating_sub(prev_len);
-        if prev_start >= start {
-            break;
-        }
-        if !is_token_char(prev) {
-            break;
-        }
-        start = prev_start;
-    }
-
-    let mut end = byte_offset;
-    // Ensure we include the char at `byte_offset`.
-    if let Some(ch) = content[byte_offset..].chars().next() {
-        end = byte_offset + ch.len_utf8();
-    }
-
-    while end < content.len() {
-        let ch = content[end..].chars().next()?;
-        if !is_token_char(ch) {
-            break;
-        }
-        end += ch.len_utf8();
-    }
-
-    if start >= end {
-        return None;
-    }
-
-    // Template tokens look like `g!...;`. Our generic token scan treats `;` as a delimiter, so
-    // when the cursor is inside a template we would otherwise extract `g!...` (missing the `;`)
-    // and `Spell::check_for_template` wouldn't trigger.
-    if content[start..end].starts_with("g!")
-        && end < content.len()
-        && content.as_bytes().get(end) == Some(&b';')
-    {
-        end += 1; // safe: ';' is ASCII (1 byte)
-    }
-
-    let token = content[start..end].to_string();
-    Some((token, start, end - start))
 }
 
 fn extract_json_string_literal_at_byte_offset(
@@ -2791,6 +2406,42 @@ fn extract_json_string_literal_at_byte_offset(
     Some((decoded, start, len))
 }
 
+fn json_decoded_cursor(raw: &str, cursor: usize) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut offset = 0;
+    let mut decoded = 0;
+    while offset < raw.len() {
+        let (step, width) = if bytes[offset] == b'\\' {
+            if *bytes.get(offset + 1)? == b'u' {
+                let high = u16::from_str_radix(raw.get(offset + 2..offset + 6)?, 16).ok()?;
+                if (0xd800..=0xdbff).contains(&high) {
+                    if raw.get(offset + 6..offset + 8)? != "\\u" {
+                        return None;
+                    }
+                    let low = u16::from_str_radix(raw.get(offset + 8..offset + 12)?, 16).ok()?;
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return None;
+                    }
+                    (12, 4)
+                } else {
+                    (6, char::from_u32(high as u32)?.len_utf8())
+                }
+            } else {
+                (2, 1)
+            }
+        } else {
+            let width = raw.get(offset..)?.chars().next()?.len_utf8();
+            (width, width)
+        };
+        if cursor < offset + step {
+            return Some(decoded);
+        }
+        offset += step;
+        decoded += width;
+    }
+    (cursor == raw.len()).then_some(decoded)
+}
+
 fn extract_dollar_identifier_at(content: &str, byte_offset: usize) -> Option<String> {
     extract_prefixed_identifier_at(content, byte_offset, '$')
         .map(|s| s.trim_start_matches('$').to_string())
@@ -2844,16 +2495,18 @@ fn extract_prefixed_identifier_at(
     None
 }
 
-fn occurrence_to_location(root: &Path, occ: &crate::analyzer::TokenOccurrence) -> Option<Location> {
+fn location_in_text(
+    root: &Path,
+    occ: &crate::analyzer::TokenOccurrence,
+    content: &str,
+) -> Option<Location> {
     let abs = root.join(&occ.file);
     let uri = Url::from_file_path(&abs).ok()?;
-    let content = std::fs::read_to_string(&abs).ok()?;
-
     let start = occ.byte_offset;
     let end = occ.byte_offset.saturating_add(occ.byte_len);
 
-    let start_pos = offset_to_position_utf16(&content, start)?;
-    let end_pos = offset_to_position_utf16(&content, end)?;
+    let start_pos = offset_to_position_utf16(content, start)?;
+    let end_pos = offset_to_position_utf16(content, end)?;
 
     Some(Location {
         uri,
@@ -2862,6 +2515,31 @@ fn occurrence_to_location(root: &Path, occ: &crate::analyzer::TokenOccurrence) -
             end: end_pos,
         },
     })
+}
+
+fn text_range(content: &str, start: usize, len: usize) -> Option<Range> {
+    Some(Range {
+        start: offset_to_position_utf16(content, start)?,
+        end: offset_to_position_utf16(content, start.checked_add(len)?)?,
+    })
+}
+
+fn indexed_range(range: crate::IndexedRange) -> Range {
+    Range {
+        start: Position::new(range.start.line, range.start.utf16_column),
+        end: Position::new(range.end.line, range.end.utf16_column),
+    }
+}
+fn to_analysis_error(error: crate::GrimoireCssError) -> JsonRpcError {
+    if matches!(error, crate::GrimoireCssError::Cancelled) {
+        JsonRpcError {
+            code: tower_lsp::jsonrpc::ErrorCode::RequestCancelled,
+            message: "cancelled".into(),
+            data: None,
+        }
+    } else {
+        to_jsonrpc(error)
+    }
 }
 
 fn to_jsonrpc<E: std::fmt::Display>(e: E) -> JsonRpcError {
@@ -2880,25 +2558,27 @@ fn partition_dry_candidate_tokens_for_new_scroll(
     //
     // Rationale:
     // - `extends` supports only plain scroll names (no args / no prefixes), which makes extraction
-    //   logic surprising when a cluster mixes `box` and `hover:box=4px`.
+    //   logic surprising when a cluster mixes `box` and `hover:box:4px`.
     // - With nested scroll invocations supported in scroll spell lists, keeping invocations in
     //   `spells` is both simpler and safer.
     let mut spells: Vec<String> = Vec::new();
     let mut seen_spells: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for t in candidate_tokens {
-        let parsed = Spell::new(t, &cfg.shared_spells, &cfg.scrolls, (0, 0), None);
-        let Ok(Some(spell)) = parsed else {
+        let parsed = Spell::new_with_names(
+            t,
+            &cfg.shared_spells,
+            &cfg.scrolls,
+            &cfg.names,
+            (0, 0),
+            None,
+        );
+        let Ok(Some(_)) = parsed else {
             continue;
         };
 
-        // Use the original token for output stability (keeps prefixes/args as the user wrote them).
-        let out = if spell.with_template {
-            // DRY candidates currently come from regular class groups, but keep this robust.
-            spell.raw_spell.clone()
-        } else {
-            t.clone()
-        };
+        // Keep prefixes and arguments as the author wrote them.
+        let out = t.clone();
 
         if seen_spells.insert(out.clone()) {
             spells.push(out);
@@ -3375,7 +3055,7 @@ pub async fn serve_stdio() {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_token_at_byte_offset, lsp_execute_commands};
+    use super::lsp_execute_commands;
     use crate::config::ConfigFs;
     use tempfile::tempdir;
 
@@ -3387,14 +3067,6 @@ mod tests {
         assert!(cmds.contains(&"grimoirecss.stats".to_string()));
         assert!(cmds.contains(&"grimoirecss.explorerIndex".to_string()));
         assert!(!cmds.contains(&"grimoirecss.refsCssVariable".to_string()));
-    }
-
-    #[test]
-    fn token_extraction_includes_template_semicolon() {
-        let content = r#"<div class=\"g!md3-btn;\"></div>"#;
-        let offset = content.find("md3-btn").unwrap() + 2;
-        let (token, _start, _len) = extract_token_at_byte_offset(content, offset).unwrap();
-        assert_eq!(token, "g!md3-btn;");
     }
 
     #[test]
@@ -3410,21 +3082,21 @@ mod tests {
         {
             "name": "box",
             "spells": [
-                "height=var(--box-height,_100px)",
-                "width=var(--box-width,_100px)"
+                "height:var(--box-height,_100px)",
+                "width:var(--box-width,_100px)"
             ],
             "spellsByArgs": {
                 "1": [
-                    "padding-top=$1",
-                    "padding-right=$1",
-                    "padding-bottom=$1",
-                    "padding-left=$1"
+                    "padding-top:$1",
+                    "padding-right:$1",
+                    "padding-bottom:$1",
+                    "padding-left:$1"
                 ],
                 "2": [
-                    "padding-top=$1",
-                    "padding-bottom=$1",
-                    "padding-left=$2",
-                    "padding-right=$2"
+                    "padding-top:$1",
+                    "padding-bottom:$1",
+                    "padding-left:$2",
+                    "padding-right:$2"
                 ]
             }
         }
@@ -3433,8 +3105,7 @@ mod tests {
         {
             "projectName": "test",
             "inputPaths": ["index.html"],
-            "outputDirPath": ".",
-            "singleOutputFileName": "out.css"
+            "output":"./out.css"
         }
     ],
     "shared": null,
@@ -3454,18 +3125,18 @@ mod tests {
 
         let (extends, spells) = super::partition_dry_candidate_tokens_for_new_scroll(
             &cfg,
-            &["box=10px_20px".to_string()],
+            &["box:10px_20px".to_string()],
         )
         .unwrap();
         assert!(extends.is_empty());
-        assert_eq!(spells, vec!["box=10px_20px".to_string()]);
+        assert_eq!(spells, vec!["box:10px_20px".to_string()]);
 
         let (extends, spells) = super::partition_dry_candidate_tokens_for_new_scroll(
             &cfg,
-            &["hover:box=4px".to_string()],
+            &["{:hover}box:4px".to_string()],
         )
         .unwrap();
         assert!(extends.is_empty());
-        assert_eq!(spells, vec!["hover:box=4px".to_string()]);
+        assert_eq!(spells, vec!["{:hover}box:4px".to_string()]);
     }
 }

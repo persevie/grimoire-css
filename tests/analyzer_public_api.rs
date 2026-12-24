@@ -11,15 +11,15 @@ fn write_repo_basic() -> tempfile::TempDir {
     let html = dir.path().join("src/index.html");
     fs::create_dir_all(html.parent().unwrap()).unwrap();
 
-    // - display=flex appears twice (spell_count)
-    // - box=10px_20px triggers scroll refs + expanded spells
-    // - --my-token=1 + c=var(--my-token) gives css var write+read
-    // - bg=$primary gives grimoire variable refs
-    // - display=flex + c=var(--my-token) repeated provides DRY candidates
+    // - display:flex appears twice (spell_count)
+    // - box:10px_20px triggers scroll refs + expanded spells
+    // - --my-token:1 + c:var(--my-token) gives css var write+read
+    // - bg:$primary gives grimoire variable refs
+    // - display:flex + c:var(--my-token) repeated provides DRY candidates
     let content = r#"
-<div class="display=flex c=var(--my-token) --my-token=1 box=10px_20px bg=$primary"></div>
-<div class="display=flex c=var(--my-token)"></div>
-<div class="display=flex c=var(--my-token)"></div>
+<div class="display:flex color:var(--my-token) --my-token:1 box:10px_20px background:$primary"></div>
+<div class="display:flex color:var(--my-token)"></div>
+<div class="display:flex color:var(--my-token)"></div>
 "#;
     fs::write(&html, content).unwrap();
 
@@ -34,32 +34,32 @@ fn write_repo_basic() -> tempfile::TempDir {
             {
                 "name": "box",
                 "spells": [
-                    "height=var(--box-height)",
-                    "width=var(--box-width)",
-                    "c=$primary"
+                    "height:var(--box-height)",
+                    "width:var(--box-width)",
+                    "color:$primary"
                 ],
                 "spellsByArgs": {
                     "2": [
-                        "padding-top=$1",
-                        "padding-left=$2"
+                        "padding-top:$1",
+                        "padding-left:$2"
                     ]
                 }
             },
             {
                 "name": "unusedScroll",
-                "spells": ["display=block"]
+                "spells": ["display:block"]
             }
         ],
         "projects": [
             {
                 "projectName": "main",
-                "inputPaths": [html.to_string_lossy()]
+                "inputPaths": [html.to_string_lossy()], "output": "dist/styles.css"
             }
         ],
         "shared": [
             {
-                "outputPath": "shared.css",
-                "styles": ["display=flex"]
+                "output": "shared.css",
+                "styles": ["display:flex"]
             }
         ]
     });
@@ -78,7 +78,7 @@ fn write_repo_with_unused_shared() -> tempfile::TempDir {
 
     let html = dir.path().join("src/index.html");
     fs::create_dir_all(html.parent().unwrap()).unwrap();
-    fs::write(&html, r#"<div class=\"display=flex\"></div>"#).unwrap();
+    fs::write(&html, r#"<div class="display:flex"></div>"#).unwrap();
 
     fs::create_dir_all(dir.path().join("grimoire/config")).unwrap();
 
@@ -87,18 +87,18 @@ fn write_repo_with_unused_shared() -> tempfile::TempDir {
             "unusedVar": "123"
         },
         "scrolls": [
-            { "name": "unusedScroll", "spells": ["display=block"] }
+            { "name": "unusedScroll", "spells": ["display:block"] }
         ],
         "projects": [
             {
                 "projectName": "main",
-                "inputPaths": [html.to_string_lossy()]
+                "inputPaths": [html.to_string_lossy()], "output": "dist/styles.css"
             }
         ],
         "shared": [
             {
-                "outputPath": "shared.css",
-                "styles": ["g!color=red;"]
+                "output": "shared.css",
+                "styles": ["color:red"]
             }
         ]
     });
@@ -161,8 +161,8 @@ fn dry_candidates_finds_and_respects_thresholds() {
     assert!(!res.candidates.is_empty());
 
     let best = &res.candidates[0];
-    assert!(best.tokens.contains(&"display=flex".to_string()));
-    assert!(best.tokens.contains(&"c=var(--my-token)".to_string()));
+    assert!(best.tokens.contains(&"display:flex".to_string()));
+    assert!(best.tokens.contains(&"color:var(--my-token)".to_string()));
 
     let empty = Analyzer::dry_candidates(dir.path(), 100, 2).expect("dry_candidates ok");
     assert!(empty.candidates.is_empty());
@@ -184,10 +184,10 @@ fn refs_scroll_known_and_unknown() {
 fn refs_spell_direct_and_from_scroll_expansion() {
     let dir = write_repo_basic();
 
-    let direct = Analyzer::refs_spell(dir.path(), "display=flex").expect("refs_spell ok");
+    let direct = Analyzer::refs_spell(dir.path(), "display:flex").expect("refs_spell ok");
     assert_eq!(direct.len(), 3);
 
-    let from_scroll = Analyzer::refs_spell(dir.path(), "padding-top=10px").expect("refs_spell ok");
+    let from_scroll = Analyzer::refs_spell(dir.path(), "padding-top:10px").expect("refs_spell ok");
     assert_eq!(from_scroll.len(), 1);
 }
 
@@ -195,10 +195,10 @@ fn refs_spell_direct_and_from_scroll_expansion() {
 fn spell_count_known_and_unknown() {
     let dir = write_repo_basic();
 
-    let n = Analyzer::spell_count(dir.path(), "display=flex").expect("spell_count ok");
+    let n = Analyzer::spell_count(dir.path(), "display:flex").expect("spell_count ok");
     assert_eq!(n, 3);
 
-    let z = Analyzer::spell_count(dir.path(), "nope=1").expect("spell_count ok");
+    let z = Analyzer::spell_count(dir.path(), "nope:1").expect("spell_count ok");
     assert_eq!(z, 0);
 }
 
@@ -210,7 +210,7 @@ fn stats_spells_contains_hot_spells() {
     assert!(!top.is_empty());
     assert!(
         top.iter()
-            .any(|s| s.spell == "display=flex" && s.count == 3)
+            .any(|s| s.spell == "display:flex" && s.count == 3)
     );
 }
 
@@ -253,12 +253,12 @@ fn refs_grimoire_variable_finds_in_code_and_in_config_json() {
 fn explain_class_token_scroll_ok_and_invalid_component_errors() {
     let dir = write_repo_basic();
 
-    let res = Analyzer::explain_class_token(dir.path(), "box=10px_20px").expect("explain ok");
-    assert_eq!(res.class_token, "box=10px_20px");
+    let res = Analyzer::explain_class_token(dir.path(), "box:10px_20px").expect("explain ok");
+    assert_eq!(res.class_token, "box:10px_20px");
     assert!(!res.expanded_spells.is_empty());
     assert!(!res.css.is_empty());
 
-    assert!(Analyzer::explain_class_token(dir.path(), "nope=1").is_err());
+    assert!(Analyzer::explain_class_token(dir.path(), "nope:1").is_err());
 }
 
 #[test]
