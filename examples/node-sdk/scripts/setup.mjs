@@ -37,7 +37,7 @@ try {
   });
   // --offline: the SDK packages come only from this checkout. npm skips the native packages of
   // other platforms, which are optional.
-  npm(['install', '--no-save', '--no-package-lock', '--offline', ...quiet, ...files], { stdio: 'inherit' });
+  npm(['install', '--no-save', '--offline', ...quiet, ...files], { stdio: 'inherit' });
 } finally {
   rmSync(archives, { recursive: true, force: true });
 }
