@@ -1,0 +1,36 @@
+{
+  "name": "@persevie/grimoire-css-sdk-darwin-arm64",
+  "version": "3.0.0",
+  "cpu": [
+    "arm64"
+  ],
+  "main": "grimoire-css-sdk.darwin-arm64.node",
+  "files": [
+    "grimoire-css-sdk.darwin-arm64.node"
+  ],
+  "keywords": [
+    "css",
+    "css-compiler",
+    "css-optimizer",
+    "styling",
+    "rust",
+    "node-api"
+  ],
+  "author": "Dmitrii Shatokhin <dmtrshatokhin@gmail.com> (https://github.com/dmtrshat)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/persevie/grimoire-css.git",
+    "directory": "sdk/node/npm/darwin-arm64"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "os": [
+    "darwin"
+  ]
+}

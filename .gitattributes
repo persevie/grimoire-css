@@ -1,2 +1,3 @@
 # The binaries embed text files, so a checkout has the same bytes on every system.
 * text=auto eol=lf
+*.node binary

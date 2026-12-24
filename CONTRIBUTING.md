@@ -56,7 +56,7 @@ We follow a structured Git workflow to manage the lifecycle of code and contribu
 
 - **Release Candidate Branches**: Branches for preparing specific releases.
 
-  - Naming convention: `rc/{version}` (e.g., `rc/1.2.0`)
+  - Naming convention: `rc/{version}` (e.g., `rc/1.2.0`), or `rc/node-sdk-{version}` for a release of the Node SDK alone
 
 - **Hotfix Branches**: Branches for urgent fixes to production code that cannot wait for the next release.
 
@@ -257,7 +257,7 @@ Our CI/CD pipeline automates the tagging and publishing process:
 - **Automated Tagging**:
 
   - Every push to `main` checks the version in `Cargo.toml`. If its `v{version}` tag exists, publication is skipped. Otherwise the workflow requires both release-note files and runs the release checks.
-  - PRs from `rc/{version}` must have that exact version in `Cargo.toml`, without a `v` prefix in the branch name. Version checks never bump versions automatically.
+  - PRs from `rc/{version}` must have that exact version in `Cargo.toml`, without a `v` prefix in the branch name. PRs from `rc/node-sdk-{version}` release only the Node SDK and must have that version in `sdk/node/package.json`. Version checks never bump versions automatically.
   - **Important**: Do not manually create or push tags; the CI/CD pipeline handles tagging.
 
 - **Build and Release**:
@@ -265,7 +265,7 @@ Our CI/CD pipeline automates the tagging and publishing process:
   - The pipeline builds CLI, LSP and MCP binaries for Linux x64, macOS x64/arm64 and Windows x64. Quality and coverage checks must pass before publication.
 
 - **Publishing**:
-  - The crate is published to [crates.io](https://crates.io) first. The workflow then pushes the version tag and creates a GitHub Release with the binaries and `releases/v{version}.md` as its description. The VS Code extension has a separate release workflow.
+  - The crate is published to [crates.io](https://crates.io) first. The workflow then pushes the version tag and creates a GitHub Release with the binaries and `releases/v{version}.md` as its description. The npm packages, the VS Code extension and the Node SDK follow in the same workflow; see [RELEASING.md](./RELEASING.md).
 
 ### Repository Security and Permissions
 

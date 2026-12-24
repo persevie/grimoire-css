@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Grimoire Engine Lab</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="/" aria-label="Grimoire Engine Lab"><span class="brand-mark">G</span><span>grimoire<span class="brand-sub">ENGINE LAB</span></span></a>
+  <div class="nav-label">WORKSPACES</div>
+  <nav aria-label="Projects">
+    <button class="project selected" data-project="northstar"><span class="project-icon violet">N</span><span>Northstar<small>Analytics workspace</small></span><span class="project-dot"></span></button>
+    <button class="project" data-project="fieldnotes"><span class="project-icon teal">F</span><span>Fieldnotes<small>Independent project</small></span><span class="project-dot"></span></button>
+  </nav>
+  <div class="sidebar-note"><span class="note-icon">↗</span><strong>One engine. Two projects.</strong><p>The same source IDs and Scroll names. Separate sessions, styles and themes.</p></div>
+  <footer class="side-footer"><span class="online-dot"></span> Local in-memory engine <small>No CSS files on disk</small></footer>
+</aside>
+<main class="workspace">
+  <header class="topbar"><div class="breadcrumb">Grimoire <span>/</span> Engine Lab</div><span class="local-badge"><span class="online-dot"></span> Local preview</span></header>
+  <section class="page-heading"><div><div class="eyebrow">BUILD WITH THE ENGINE</div><h1>Live CSS workspace</h1><p>Edit a source. Keep the last successful preview while you work.</p></div><div class="engine-label" id="engine-label">Connecting…</div></section>
+  <section class="lab-grid">
+    <section class="editor panel">
+      <div class="panel-heading"><div><span class="section-symbol">⌘</span><h2>Style source</h2></div><span class="session-badge" id="session-state">Loading</span></div>
+      <label class="field-label" for="source">Source ID</label>
+      <select id="source" aria-label="Source ID"><option value="panel">panel</option><option value="layout">layout</option><option value="header">header</option><option value="button">button</option><option value="detail">detail</option></select>
+      <div class="editor-label"><label for="code">SPELL CLASS LIST</label><span id="draft-state">Accepted</span></div>
+      <textarea id="code" aria-label="Spell class list" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="editor-hint">Use CSS properties directly. Compose reusable styles with <code>panel:$surface</code>.</div>
+      <button class="primary apply" id="apply">Apply source <span>↗</span></button>
+      <div class="source-actions"><button id="restore">Restore source</button><button id="delete">Delete source</button></div>
+      <section class="theme-section"><label class="field-label" for="theme">Project theme</label><select id="theme"><option value="daylight">☀ Daylight</option><option value="midnight">☾ Midnight</option></select><p>Full settings replacement. Scroll definitions stay included.</p></section>
+      <div class="error-card" id="error" role="alert" hidden><strong id="error-code"></strong><p id="error-message"></p><small id="error-location"></small></div>
+      <div class="session-actions"><button id="try-error">Try an error</button><button id="cancel" disabled>Cancel</button><button id="lifecycle">Close session</button></div>
+      <details class="generated"><summary>Generated CSS <span id="css-bytes">0 B</span></summary><pre id="css"></pre></details>
+    </section>
+    <section class="preview panel"><div class="preview-toolbar"><div><span class="preview-dot"></span><strong id="preview-title">Northstar</strong><span class="preview-caption">/ live preview</span></div><span class="snapshot" id="snapshot">Snapshot —</span></div><iframe id="preview" title="Generated Grimoire dashboard preview" src="/preview.html"></iframe><div class="preview-footer"><span id="preview-status">Connecting to the engine</span><span id="timing">—</span></div></section>
+  </section>
+  <footer class="page-footer"><span>Headless. Incremental. Framework-independent.</span><details><summary>Engine identity</summary><pre id="identity"></pre></details></footer>
+</main>
+</body></html>

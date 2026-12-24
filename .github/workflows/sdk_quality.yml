@@ -1,0 +1,115 @@
+name: Node SDK Quality
+
+on:
+  workflow_call:
+  pull_request:
+    branches:
+      - 'main'
+      - 'rc/**'
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'rust-toolchain.toml'
+      - 'sdk/**'
+      - 'examples/node-sdk/**'
+      - '.github/workflows/sdk_quality.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Node SDK / ${{ matrix.platform }}
+    # A release calls this workflow after jobs that can be skipped. Without a status function,
+    # GitHub would skip this job with them.
+    if: always() && !cancelled()
+    strategy:
+      fail-fast: false
+      matrix:
+        # A pull request checks one platform per system, a release checks all.
+        platform: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["linux-x64-gnu", "darwin-arm64", "win32-x64-msvc"]'
+          || '["linux-x64-gnu", "linux-arm64-gnu", "darwin-arm64", "darwin-x64", "win32-x64-msvc"]') }}
+    runs-on: >-
+      ${{ fromJSON('{
+      "linux-x64-gnu": "ubuntu-24.04",
+      "linux-arm64-gnu": "ubuntu-24.04-arm",
+      "darwin-arm64": "macos-15",
+      "darwin-x64": "macos-15-intel",
+      "win32-x64-msvc": "windows-2025"
+      }')[matrix.platform] }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+
+      - name: Set up Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+
+      - name: Install locked JS dependencies
+        run: npm ci
+
+      - name: Formatting and delivery controls
+        run: |
+          cargo fmt -- --check
+          node node_modules/prettier/bin/prettier.cjs --check scripts engine __test__/delivery package.json
+          npm run test:delivery
+
+      - name: Static analysis
+        run: |
+          npm run lint
+          node scripts/build-engine.cjs --check
+
+      - name: Controls build and contracts
+        run: |
+          node scripts/build-engine.cjs --controls
+          npm run test:engine
+
+      - name: Normal build and contracts
+        run: |
+          node scripts/build-engine.cjs
+          npm test
+
+      - name: Assemble and install real packages
+        env:
+          PACKAGE_CHECK: ${{ runner.temp }}/sdk-package
+        run: |
+          npm run assemble
+          npm run test:package -- "$PACKAGE_CHECK"
+
+      - name: Verify large-source resource lifecycle
+        run: node __test__/engine/memory-churn.cjs
+
+      - name: Check the example with the built packages
+        if: matrix.platform == 'linux-x64-gnu'
+        working-directory: examples/node-sdk
+        run: |
+          npm run setup
+          npm run check
+          npm test
+
+      # The artifact holds one directory named after the platform, so all five merge into artifacts/.
+      - name: Upload the native build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-native-${{ matrix.platform }}
+          path: sdk/node/artifacts/
+          if-no-files-found: error
+
+      - name: Upload package check logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-check-${{ matrix.platform }}
+          path: ${{ runner.temp }}/sdk-package/*.log
+          if-no-files-found: ignore

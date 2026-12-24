@@ -126,16 +126,17 @@ function fakeNpm(existing, failures = {}) {
   return { npm, calls };
 }
 
-// The assembled packages and their npm names in the order of publication.
+// The assembled package directories and their npm names in the order of publication.
 function assembled() {
   const out = path.join(tempDir('gcss-out-'), 'packages');
   assemble({ version: VERSION, binaries: binaries(assets()), out, all: true });
-  const names = PACKAGES.map((name) => JSON.parse(fs.readFileSync(path.join(out, name, 'package.json'), 'utf8')).name);
-  return { out, names };
+  const directories = PACKAGES.map((name) => path.join(out, name));
+  const names = directories.map((directory) => JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).name);
+  return { directories, names };
 }
 
 test('publication goes platform packages, @persevie/grimoire-css, plugin; it skips versions that npm has', () => {
-  const { out, names } = assembled();
+  const { directories, names } = assembled();
   assert.deepEqual(names, [
     '@persevie/grimoire-css-darwin-arm64',
     '@persevie/grimoire-css-darwin-x64',
@@ -150,29 +151,46 @@ test('publication goes platform packages, @persevie/grimoire-css, plugin; it ski
     [names[1]]: [VERSION],
     [names[4]]: ['1.0.0'],
   });
-  const result = publishAll(out, npm, () => {});
+  const result = publishAll(directories, npm, () => {});
   assert.deepEqual(result.skipped, [names[0], names[1]]);
   assert.deepEqual(result.published, names.slice(2));
   const published = calls.filter((call) => call.startsWith('publish'));
   assert.deepEqual(
     published,
-    PACKAGES.slice(2).map((name) => `publish ${path.join(out, name)} --access public --provenance`),
+    directories.slice(2).map((directory) => `publish ${directory} --access public --provenance`),
   );
 });
 
 test('a failed registry query or publication stops the job', () => {
-  const { out, names } = assembled();
+  const { directories, names } = assembled();
   const query = fakeNpm({}, { view: names[2] });
-  assert.throws(() => publishAll(out, query.npm, () => {}), /npm view @persevie\/grimoire-css-linux-x64@.* failed/);
+  assert.throws(() => publishAll(directories, query.npm, () => {}), /npm view @persevie\/grimoire-css-linux-x64@.* failed/);
   assert.equal(query.calls.filter((call) => call.startsWith('publish')).length, 2);
 
   const upload = fakeNpm({}, { publish: '@persevie/grimoire-css' });
-  assert.throws(() => publishAll(out, upload.npm, () => {}), /npm publish @persevie\/grimoire-css@.* failed/);
+  assert.throws(() => publishAll(directories, upload.npm, () => {}), /npm publish @persevie\/grimoire-css@.* failed/);
   // The plugin is not published without the package it names.
   assert.ok(!upload.calls.some((call) => call.includes('vite-plugin-grimoire-css') && call.startsWith('publish')));
 
-  fs.rmSync(path.join(out, 'win32-x64'), { recursive: true });
-  assert.throws(() => publishAll(out, fakeNpm({}).npm, () => {}), /Missing assembled packages/);
+  // The whole list is checked first: a missing last package stops the job before any upload.
+  fs.rmSync(directories.at(-1), { recursive: true });
+  const incomplete = fakeNpm({});
+  assert.throws(() => publishAll(directories, incomplete.npm, () => {}), /Missing assembled packages/);
+  assert.deepEqual(incomplete.calls, []);
+});
+
+test('the release job publishes every assembled package in the order of the assembly', () => {
+  const workflow = fs.readFileSync(path.join(NPM_DIR, '../.github/workflows/build_release.yml'), 'utf8');
+  const command = /node npm\/scripts\/publish\.cjs((?:\s+(?:\\\s+)?npm-packages\/\S+)+)/.exec(workflow);
+  assert.ok(command);
+  const names = command[1].split(/[\s\\]+/).filter(Boolean).map((directory) => directory.replace('npm-packages/', ''));
+  assert.deepEqual(names, PACKAGES);
+});
+
+test('the publication command needs at least one directory', () => {
+  const result = run(process.execPath, [path.join(NPM_DIR, 'scripts', 'publish.cjs')]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /usage: publish\.cjs DIRECTORY\.\.\./);
 });
 
 test('the source manifests have the engine version and name no unpublished package', () => {

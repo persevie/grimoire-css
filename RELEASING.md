@@ -1,7 +1,7 @@
 # Releasing Grimoire CSS 2.0.0
 
-This runbook covers the engine, its npm packages and VS Code Toolkit 2.0.0.
-The JavaScript SDK 3.0.0 is released separately from its own repository.
+This runbook covers the engine, its npm packages, VS Code Toolkit 2.0.0 and
+Node SDK 3.0.0.
 
 The changelog entry [releases/changelog/v2.0.0.md](releases/changelog/v2.0.0.md)
 holds the release date; GitHub uses [the release notes](releases/v2.0.0.md)
@@ -22,6 +22,8 @@ verbatim. If the date changes, edit the entry and regenerate the documents.
    ./scripts/check_crate_publishable.sh
    ```
 
+   For a Node SDK release, also run the checks in [Node SDK](#node-sdk).
+
    Run [the embedded Rust example](examples/embedded-engine/README.md#embed-grimoire-v2-in-a-rust-host)
    in both feature modes and its `settings_recovery` test; it is a separate
    Cargo workspace.
@@ -35,11 +37,10 @@ verbatim. If the date changes, edit the entry and regenerate the documents.
 
    A second run must leave the files unchanged.
 3. Check that the release secrets exist, without printing them:
-   `CARGO_REGISTRY_TOKEN` (crates.io), `CODECOV_TOKEN` (coverage upload) and
-   `NPM_TOKEN` (npm, until trusted publishing is set up, see
-   [npm packages](#npm-packages)). Organization secrets also count.
-   `GITHUB_TOKEN` comes from Actions. The Marketplace needs no secret but a
-   trusted publishing policy, see [Toolkit](#toolkit).
+   `CARGO_REGISTRY_TOKEN` (crates.io) and `CODECOV_TOKEN` (coverage upload).
+   Organization secrets also count. `GITHUB_TOKEN` comes from Actions. npm and
+   the Marketplace need no secret but trusted publishing, see
+   [npm trusted publishing](#npm-trusted-publishing) and [Toolkit](#toolkit).
 4. Require green quality, coverage and build checks on the release commit,
    including `scripts/check_crate_publishable.sh`: it requires that crates.io
    does not have this version yet and builds the package with
@@ -70,7 +71,7 @@ runs:
 ```bash
 gh release download "v$VERSION" --pattern 'grimoire_css-*' --dir release-assets
 node npm/scripts/assemble.cjs --release release-assets npm-packages
-node npm/scripts/publish.cjs npm-packages
+node npm/scripts/publish.cjs npm-packages/darwin-arm64 ... npm-packages/vite-plugin-grimoire-css
 ```
 
 The assembly writes six packages from the private source manifests in `npm/`:
@@ -86,26 +87,9 @@ A version that npm already has is skipped: after a failure, the next push to
 main retries the publication, and a fully published version is a no-op. Each
 package is published with `--provenance`.
 
-Authentication: the job has `id-token: write`. With the secret `NPM_TOKEN`,
-npm uses the token. Without it, npm uses trusted publishing. Without both,
-`npm publish` fails, and only this job fails: the crate, the tag, the GitHub
-release and Toolkit are already done or independent.
-
-What the owner configures on npmjs.com:
-
-1. The `@persevie` scope exists and the publishing account may publish in it.
-   All six packages are in this scope, so no other account can own their names.
-2. For the first release, an automation or granular access token with publish
-   rights for the six packages, stored as the repository secret `NPM_TOKEN`.
-   npm configures trusted publishing on the settings page of an existing
-   package, so the first versions need the token.
-3. After the first release, on each of the six packages: Settings, Trusted
-   Publisher, GitHub Actions, owner `persevie`, repository `grimoire-css`,
-   workflow file `build_release.yml`, no environment. npm requires npm CLI
-   11.5.1 or later and Node.js 22.14 or later; the job uses Node.js 24.22.2.
-   A new trusted publisher must publish within two days, or npm removes it.
-   Then delete the `NPM_TOKEN` secret and, if wanted, disallow tokens in the
-   package settings.
+The job publishes with [npm trusted publishing](#npm-trusted-publishing). If npm
+rejects it, only this job fails: the crate, the tag, the GitHub release and
+Toolkit are already done or independent.
 
 Local check of the assembly with the binary of this machine:
 
@@ -138,6 +122,94 @@ Publishing: provider GitHub Actions, owner `persevie`, repository
 `grimoire-css`, workflow file `build_release.yml`, no environment. The policy
 names this file, so keep the publication in it.
 
+## Node SDK
+
+The SDK `@persevie/grimoire-css-sdk` and its five native packages are in
+`sdk/node`. The SDK contains the engine of the same checkout.
+
+After the engine release, and on every later push to main while that release
+exists, `determine_sdk_release` reads the version from `sdk/node/package.json`.
+Without the tag `node-sdk-v<version>`, it requires the release notes
+`sdk/node/releases/v<version>.md` and stops when `src`, `Cargo.toml`,
+`Cargo.lock`, `build.rs` or `rust-toolchain.toml` differ from the tag of the
+engine version: the SDK contains only a released engine.
+
+`sdk_quality` runs `sdk_quality.yml` on the five platforms of the SDK: macOS
+arm64 and x64, Linux arm64 and x64, Windows x64. A pull request that changes the
+engine sources, the SDK or its example runs the same workflow on Linux x64,
+macOS arm64 and Windows x64.
+
+`release_sdk` assembles the packages, publishes the native packages, then the SDK
+package, creates the tag `node-sdk-v<version>` and a GitHub release that is
+**not** GitHub Latest. The assembly requires native builds of all five platforms
+with one identity, made from the engine sources of the checkout. A version that
+npm already has is skipped. A failed publication leaves no tag: a rerun of the
+failed job or the next push to main tries again. If only the GitHub release
+fails, rerun the failed job; the next push finds the tag and does nothing.
+
+If npm has some packages of a version and the SDK or engine sources must change,
+release a new SDK version. The SDK package refuses native packages of another
+build, so packages of two source states do not work together.
+
+To prepare a version:
+
+1. Set the version in `sdk/node/package.json`, its lock file and the five
+   `sdk/node/npm/*/package.json`, and write `sdk/node/releases/v<version>.md`.
+2. For a new engine version, set it in `sdk/node/Cargo.toml` and update
+   `sdk/node/Cargo.lock`. An engine release needs this also without a new SDK
+   version, because the SDK names the exact engine version.
+3. With Node.js 24, run in `sdk/node`:
+
+   ```bash
+   npm ci && npm run lint && npm run test:delivery
+   node scripts/build-engine.cjs --check
+   node scripts/build-engine.cjs --controls && npm run test:engine
+   npm run build && npm test
+   npm run assemble && npm run test:package
+   node __test__/engine/memory-churn.cjs
+   (cd ../../examples/node-sdk && npm run setup && npm run check && npm test)
+   ```
+
+A release of the SDK alone uses the branch `rc/node-sdk-X.Y.Z`; the pull request
+check compares it with `sdk/node/package.json`.
+
+The job publishes with [npm trusted publishing](#npm-trusted-publishing).
+
+## npm trusted publishing
+
+`release_npm` and `release_sdk` have `id-token: write` and publish with the OIDC
+token of the job, without a stored token. npm needs a trusted publisher on each
+of the twelve packages:
+
+- Engine: `@persevie/grimoire-css`, `@persevie/grimoire-css-darwin-arm64`,
+  `-darwin-x64`, `-linux-x64`, `-win32-x64` and
+  `@persevie/vite-plugin-grimoire-css`.
+- SDK: `@persevie/grimoire-css-sdk`, `@persevie/grimoire-css-sdk-darwin-arm64`,
+  `-darwin-x64`, `-linux-arm64-gnu`, `-linux-x64-gnu` and `-win32-x64-msvc`.
+
+On npmjs.com, open the settings of the package, Trusted publishing, GitHub
+Actions, and enter:
+
+- organization `persevie`, repository `grimoire-css`;
+- workflow file `build_release.yml`, no environment. npm checks this name, so
+  keep both jobs in this file;
+- allowed actions: enable `npm publish`. By default npm allows only
+  `npm stage publish`, and the jobs publish directly.
+
+npm does not check the values when you save them. A new configuration expires
+if nothing is published through it within two days, so set it up shortly before
+the release. To change or renew a configuration, delete it and create a new one.
+An older configuration that names another repository must also be deleted.
+
+npm needs npm CLI 11.5.1 or later and Node.js 22.14 or later; the jobs use
+Node.js 24.22.2. The `repository` field of each package must name this
+repository.
+
+npm accepts a trusted publisher only for a package that exists. For a new
+package, a maintainer first publishes a placeholder version `0.0.0` by hand with
+`npm publish DIRECTORY --access public` and two-factor authentication, then sets
+up its trusted publisher. The release workflow publishes the first real version.
+
 ## Local coverage
 
 ```bash
@@ -155,4 +227,5 @@ Actions step; `--upload` is rejected locally.
 On each platform, check `cargo install`, `npm i -D @persevie/grimoire-css` with
 `npx @persevie/grimoire-css --version`, the downloaded CLI, LSP and MCP assets, the
 Toolkit server download, the Marketplace listing and the links of the migration
-guide, all against the released versions.
+guide, all against the released versions. For the SDK, install
+`@persevie/grimoire-css-sdk` and run `grimoire-css-sdk --version`.

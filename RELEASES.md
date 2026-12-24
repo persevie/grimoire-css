@@ -65,9 +65,9 @@ CSS output.
 
 The separately released JavaScript SDK 3.0.0 embeds Grimoire CSS 2.0.0 and
 requires Node.js 24. It calls the engine from Node.js code; it has no bundler
-plugins. Use matching 3.0.0 native packages. SDK 2.0.0 contains the previous
-wrapper.
-See [SDK installation and API](https://github.com/persevie/grimoire-css-js/tree/main/grimoire-css-js).
+plugins. Its package is `@persevie/grimoire-css-sdk`; it replaces
+`@persevie/grimoire-css-js`, the previous wrapper.
+See [SDK installation and API](https://github.com/persevie/grimoire-css/tree/main/sdk/node).
 
 For embedded use, compile strings with `build_in_memory` or retain a
 `BuildSession` across edits. The [browser example](https://github.com/persevie/grimoire-css/tree/main/examples/browser-editor)

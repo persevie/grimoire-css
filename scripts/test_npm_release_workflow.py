@@ -1,10 +1,9 @@
-"""Check the npm release job offline: its place in the release and its token handling."""
+"""Check the npm release job offline: its place in the release and its authentication."""
 
 import fnmatch
-import os
+import json
 from pathlib import Path
-import subprocess
-import tempfile
+import re
 import unittest
 
 import workflow_yaml
@@ -51,7 +50,7 @@ class NpmReleaseWorkflowTests(unittest.TestCase):
         assemble = self.steps["Assemble and check the packages"]
         self.assertEqual(assemble["run"], "node npm/scripts/assemble.cjs --release release-assets npm-packages")
         publish = "Publish the versions that npm does not have"
-        self.assertIn("node npm/scripts/publish.cjs npm-packages", self.steps[publish]["run"])
+        self.assertIn("node npm/scripts/publish.cjs", self.steps[publish]["run"])
         self.assertLess(names.index(download["name"]), names.index(assemble["name"]))
         self.assertLess(names.index(assemble["name"]), names.index(publish))
         self.assertFalse(any("download-artifact" in step.get("uses", "") for step in self.job["steps"]))
@@ -69,48 +68,17 @@ class NpmReleaseWorkflowTests(unittest.TestCase):
         for name in cli:
             self.assertIn(f"asset: '{name}'", assemble)
 
-    def run_publish_step(self, token):
-        script = self.steps["Publish the versions that npm does not have"]["run"]
-        with tempfile.TemporaryDirectory() as scratch:
-            scratch = Path(scratch)
-            bin_dir = scratch / "bin"
-            bin_dir.mkdir()
-            # A stand-in for node that shows the npm configuration it would see.
-            fake = bin_dir / "node"
-            fake.write_text(
-                '#!/bin/bash\necho "args=$*"\n'
-                'if [[ -n "${NPM_CONFIG_USERCONFIG:-}" ]]; then cat "$NPM_CONFIG_USERCONFIG"; '
-                "else echo no-userconfig; fi\n"
-            )
-            fake.chmod(0o755)
-            env = {
-                **os.environ,
-                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                "RUNNER_TEMP": str(scratch),
-                "NPM_TOKEN": token,
-            }
-            env.pop("NPM_CONFIG_USERCONFIG", None)
-            return subprocess.run(
-                ["bash", "-e", "-o", "pipefail", "-c", script],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-
-    @unittest.skipIf(os.name == "nt", "the job runs on Linux")
-    def test_a_token_is_passed_by_reference_and_never_written(self):
-        result = self.run_publish_step("secret-value")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("args=npm/scripts/publish.cjs npm-packages", result.stdout)
-        self.assertIn("//registry.npmjs.org/:_authToken=${NPM_TOKEN}", result.stdout)
-        self.assertNotIn("secret-value", result.stdout)
-
-    @unittest.skipIf(os.name == "nt", "the job runs on Linux")
-    def test_without_a_token_npm_uses_trusted_publishing(self):
-        result = self.run_publish_step("")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no-userconfig", result.stdout)
+    def test_npm_jobs_publish_only_with_the_oidc_token(self):
+        for name in ("release_npm", "release_sdk"):
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertEqual(job["permissions"]["id-token"], "write")
+                # npm prefers a stored token, also an empty one from the npmrc of setup-node.
+                text = json.dumps(job)
+                for source in ("NODE_AUTH_TOKEN", "_authToken", "registry-url"):
+                    self.assertNotIn(source, text)
+                secrets = set(re.findall(r"secrets\.(\w+)", text))
+                self.assertLessEqual(secrets, {"GITHUB_TOKEN"})
 
     def test_pull_requests_require_the_npm_tests(self):
         quality = workflow_yaml.load(QUALITY.read_text())["jobs"]

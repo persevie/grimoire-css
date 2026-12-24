@@ -676,9 +676,10 @@ The CLI is one way to run the engine. You can also call it from your program:
   `BuildSession::open_in_memory` does it again after each change.
   [Runnable example](https://github.com/persevie/grimoire-css/tree/main/examples/embedded-engine)
 - **Node.js.** SDK 3.0.0 contains Grimoire CSS 2.0.0 and needs Node.js 24. It
-  compiles in memory, in incremental sessions and on disk. SDK 2.0.0 is the
-  previous wrapper without the v2 engine.
-  [SDK and installation](https://github.com/persevie/grimoire-css-js/tree/main/grimoire-css-js)
+  compiles in memory, in incremental sessions and on disk. The
+  package `@persevie/grimoire-css-sdk` replaces `@persevie/grimoire-css-js`.
+  [SDK and installation](https://github.com/persevie/grimoire-css/tree/main/sdk/node),
+  [example server](https://github.com/persevie/grimoire-css/tree/main/examples/node-sdk)
 - **The browser.** [Morrow Studio](https://github.com/persevie/grimoire-css/blob/main/examples/browser-editor/README.md)
   is a site editor that runs the engine as WASM in a Web Worker, with no
   server. After loading it works offline, tested in Chrome on macOS.

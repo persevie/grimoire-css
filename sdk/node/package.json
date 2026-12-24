@@ -1,0 +1,91 @@
+{
+  "name": "@persevie/grimoire-css-sdk",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Node.js SDK for the Grimoire CSS engine: in-memory compile and sessions, disk build and init.",
+  "main": "index.js",
+  "bin": "grimoire-css-sdk.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/persevie/grimoire-css.git",
+    "directory": "sdk/node"
+  },
+  "author": "Dmitrii Shatokhin <dmtrshatokhin@gmail.com> (https://github.com/dmtrshat)",
+  "license": "MIT",
+  "keywords": [
+    "css",
+    "css-compiler",
+    "css-optimizer",
+    "styling",
+    "rust",
+    "node-api"
+  ],
+  "files": [
+    "index.d.ts",
+    "index.js",
+    "grimoire-css-sdk.js",
+    "engine",
+    "engine-info.json"
+  ],
+  "napi": {
+    "binaryName": "grimoire-css-sdk",
+    "targets": [
+      "x86_64-pc-windows-msvc",
+      "x86_64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-apple-darwin"
+    ]
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build-engine.cjs",
+    "build:debug": "node scripts/build-engine.cjs --debug",
+    "format": "run-p format:prettier format:rs format:toml",
+    "format:prettier": "prettier . -w",
+    "format:toml": "taplo format",
+    "format:rs": "cargo fmt",
+    "lint": "oxlint .",
+    "test": "npm run test:engine",
+    "version": "napi version",
+    "test:engine": "node --expose-gc --test --test-concurrency=1 __test__/engine/*.test.cjs",
+    "test:delivery": "node --test __test__/delivery/*.test.cjs",
+    "assemble": "node scripts/assemble.cjs artifacts",
+    "test:package": "node scripts/test-package.cjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.12.0",
+    "@taplo/cli": "^0.7.0",
+    "@types/node": "^24.19.5",
+    "npm-run-all2": "^9.1.0",
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.0.2"
+  },
+  "prettier": {
+    "printWidth": 120,
+    "semi": false,
+    "trailingComma": "all",
+    "singleQuote": true,
+    "arrowParens": "always"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "require": "./index.js",
+      "default": "./index.js"
+    },
+    "./engine": {
+      "types": "./engine/index.d.ts",
+      "import": "./engine/index.mjs",
+      "require": "./engine/index.cjs"
+    },
+    "./package.json": "./package.json"
+  }
+}
