@@ -1,0 +1,31 @@
+[package]
+authors      = ["Dmitrii Shatokhin <dmtrshatokhin@gmail.com>"]
+edition      = "2024"
+license      = "MIT"
+name         = "grimoire_css_js"
+rust-version = "1.100.1"
+version      = "0.0.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+grimoire_css_lib = { package = "grimoire_css", version = "=2.0.0", path = "../..", default-features = false }
+napi = { version = "=3.17.0", default-features = false, features = [
+  "napi8",
+  "dyn-symbols",
+] }
+napi-derive = "=3.8.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[features]
+sdk-controls = []
+
+[profile.release]
+codegen-units = 1
+lto           = true
+strip         = "symbols"

@@ -24,12 +24,18 @@ jobs:
         env:
           BRANCH_NAME: ${{ github.head_ref }}
         run: |
-          if [[ "$BRANCH_NAME" == rc/* ]]; then
+          if [[ "$BRANCH_NAME" == rc/node-sdk-* ]]; then
+            EXPECTED_VERSION="${BRANCH_NAME#rc/node-sdk-}"
+            echo "version=$EXPECTED_VERSION" >> "$GITHUB_OUTPUT"
+            echo "manifest=sdk/node/package.json" >> "$GITHUB_OUTPUT"
+          elif [[ "$BRANCH_NAME" == rc/* ]]; then
             EXPECTED_VERSION="${BRANCH_NAME#rc/}"
             echo "version=$EXPECTED_VERSION" >> "$GITHUB_OUTPUT"
+            echo "manifest=Cargo.toml" >> "$GITHUB_OUTPUT"
           elif [[ "$BRANCH_NAME" == hotfix/* ]]; then
             git fetch --tags
-            LATEST_TAG=$(git describe --tags $(git rev-list --tags --max-count=1))
+            # Only engine tags: the Toolkit and the SDK have tags of their own.
+            LATEST_TAG=$(git describe --tags --match 'v[0-9]*' $(git rev-list --tags='v[0-9]*' --max-count=1))
             if [ -z "$LATEST_TAG" ]; then
               echo "No existing tags found. Cannot proceed with hotfix versioning."
               exit 1
@@ -41,6 +47,7 @@ jobs:
             PATCH=$((PATCH + 1))
             EXPECTED_VERSION="${MAJOR}.${MINOR}.${PATCH}"
             echo "version=$EXPECTED_VERSION" >> "$GITHUB_OUTPUT"
+            echo "manifest=Cargo.toml" >> "$GITHUB_OUTPUT"
           else
             echo "Not an rc/* or hotfix/* branch. Skipping version check."
             exit 0
@@ -50,12 +57,17 @@ jobs:
         if: steps.expected_version.outputs.version
         env:
           EXPECTED_VERSION: ${{ steps.expected_version.outputs.version }}
+          MANIFEST: ${{ steps.expected_version.outputs.manifest }}
         run: |
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -n 1 | awk -F\" '{print $2}')
-          echo "Version in Cargo.toml: $CARGO_VERSION"
+          if [[ "$MANIFEST" == Cargo.toml ]]; then
+            VERSION=$(grep '^version = ' "$MANIFEST" | head -n 1 | awk -F\" '{print $2}')
+          else
+            VERSION=$(jq -r .version "$MANIFEST")
+          fi
+          echo "Version in $MANIFEST: $VERSION"
           echo "Expected version: $EXPECTED_VERSION"
-          if [ "$CARGO_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "Version mismatch! Cargo.toml version ($CARGO_VERSION) does not match expected version ($EXPECTED_VERSION)."
+          if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "Version mismatch! $MANIFEST version ($VERSION) does not match expected version ($EXPECTED_VERSION)."
             exit 1
           else
             echo "Version matches."

@@ -6,6 +6,7 @@ Note: This document captures the current architecture conventions for this repo.
 - Rust workspace is a single crate with **bin + lib**: `src/main.rs` calls `grimoire_css_lib::run_cli` (keep `main.rs` thin).
 - Command routing lives in `src/commands/handler.rs` (`init`, `build`, inspection commands such as `explain` and `lint`, `transmute`, `draft`). Add new CLI modes by wiring them here.
 - Core pipeline logic lives in `src/core/` (config → parse → build → optimize → output). Keep it side-effect-light where practical.
+- The Node SDK is a separate Cargo and npm package in `sdk/node`; it builds with this engine by path. See `sdk/node/README.md`.
 - External integrations live in `src/infrastructure/` (e.g. LightningCSS optimizer + miette diagnostics). Don’t mix vendor glue into `src/core/`.
 
 ## Runtime modes & config conventions
@@ -30,4 +31,4 @@ Note: This document captures the current architecture conventions for this repo.
 - Release binary: `cargo build --release` → `target/release/grimoire_css`
 
 ## Versioning convention
-- PR branches `rc/x.y.z` must match `version = "x.y.z"` in `Cargo.toml` (enforced by `.github/workflows/version_check.yml`).
+- PR branches `rc/x.y.z` must match `version = "x.y.z"` in `Cargo.toml`, and `rc/node-sdk-x.y.z` the version in `sdk/node/package.json` (enforced by `.github/workflows/version_check.yml`).
